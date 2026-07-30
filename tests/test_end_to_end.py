@@ -23,12 +23,79 @@ from codex_history.pipeline import (
     capture_artifacts,
     equivalence_audit,
     plan,
+    resume_latest_failed,
     update_incremental,
 )
 from codex_history.schema import connect, initialize
 from codex_history.source import classify_changes, discover_sources, snapshot_source
 
 from conftest import add_transcript, goal_row
+
+
+def test_failed_index_can_resume_the_exact_candidate(
+    portable_profile, monkeypatch
+):
+    config, codex_home = portable_profile
+    add_transcript(
+        codex_home,
+        "thread-index-checkpoint",
+        "Index checkpoint",
+        timestamp="2026-07-14T01:00:00Z",
+        label="index-checkpoint",
+    )
+    semantic_config = replace(
+        config,
+        embedding_enabled=True,
+        embedding_endpoint="https://example.invalid/v1",
+        embedding_api_key_env="FAKE_KEY",
+        embedding_input_price_cny=0.5,
+    )
+    monkeypatch.setenv("FAKE_KEY", "test-key")
+    calls = 0
+
+    def checkpointed_refresh(
+        _config,
+        _connection,
+        *,
+        max_cost_cny,
+        chroma_path,
+    ):
+        nonlocal calls
+        calls += 1
+        assert max_cost_cny is not None
+        marker = chroma_path / "partial.marker"
+        if calls == 1:
+            marker.write_text("partial semantic checkpoint", encoding="utf-8")
+            raise OSError("temporary embedding outage")
+        assert marker.read_text(encoding="utf-8") == "partial semantic checkpoint"
+        return {
+            "enabled": True,
+            "documents": 1,
+            "embedded": 1,
+            "reused": 0,
+            "input_tokens": 10,
+            "actual_cost_cny": 0.000005,
+        }
+
+    monkeypatch.setattr(
+        "codex_history.semantic.refresh_embeddings",
+        checkpointed_refresh,
+    )
+    with pytest.raises(OSError, match="temporary embedding outage"):
+        build_full(semantic_config, max_cost_cny=1.0)
+    failed_runs = sorted(semantic_config.runs_dir.glob("*/run.json"))
+    failed = json.loads(failed_runs[-1].read_text(encoding="utf-8"))
+    assert failed["stages"]["index"]["status"] == "failed"
+
+    resumed = resume_latest_failed(semantic_config, max_cost_cny=1.0)
+    assert calls == 2
+    assert resumed["build_id"] == failed["build_id"]
+    assert resumed["recovery"]["mode"] == "exact-index-checkpoint"
+    assert resumed["audit"]["passed"] is True
+    assert active_database(semantic_config) == Path(resumed["database"])
+    assert (
+        semantic_config.root / "semantic/chroma/partial.marker"
+    ).read_text(encoding="utf-8") == "partial semantic checkpoint"
 
 
 def test_git_root_probe_treats_permission_denied_as_unavailable(

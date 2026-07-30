@@ -357,6 +357,22 @@ class RunState:
         }
         self.save()
 
+    @classmethod
+    def from_existing(
+        cls,
+        config: ProfileConfig,
+        data: dict[str, Any],
+    ) -> "RunState":
+        build_id = str(data["build_id"])
+        instance = cls.__new__(cls)
+        instance.config = config
+        instance.build_id = build_id
+        instance.kind = str(data["kind"])
+        instance.build_dir = Path(str(data["build_dir"]))
+        instance.path = config.runs_dir / build_id / "run.json"
+        instance.data = data
+        return instance
+
     def save(self) -> None:
         atomic_write_json(self.path, self.data)
 
@@ -365,6 +381,7 @@ class RunState:
         state = self.data["stages"][name]
         state["status"] = "running"
         state["started_at"] = utc_now()
+        state.pop("error", None)
         self.save()
         connection.execute(
             """
@@ -774,10 +791,17 @@ def repair_knowledge_pollution(
             connection.close()
 
 
-def _prepare_semantic_candidate(config: ProfileConfig, build_dir: Path) -> Path:
+def _prepare_semantic_candidate(
+    config: ProfileConfig,
+    build_dir: Path,
+    *,
+    preserve_existing: bool = False,
+) -> Path:
     source = config.root / "semantic/chroma"
     candidate = build_dir / "semantic-candidate/chroma"
     if candidate.exists():
+        if preserve_existing:
+            return candidate
         shutil.rmtree(candidate)
     candidate.parent.mkdir(parents=True, exist_ok=True)
     if source.is_dir():
@@ -839,6 +863,117 @@ def _promote(
         **payload,
         "retention": prune_profile_builds(config, active_build_id=build_id),
     }
+
+
+def _finish_index_audit_promote(
+    config: ProfileConfig,
+    *,
+    run: RunState,
+    connection: sqlite3.Connection,
+    database: Path,
+    build_dir: Path,
+    build_id: str,
+    max_cost_cny: float | None,
+    promote: bool,
+    preserve_semantic_candidate: bool = False,
+    verify_artifact_hashes: bool = True,
+) -> Path | None:
+    semantic_candidate: Path | None = None
+    with run.stage(connection, "index") as report:
+        connection.execute(
+            "UPDATE semantic_documents SET record_count=(SELECT COUNT(*) FROM semantic_document_records sr WHERE sr.document_id=semantic_documents.document_id)"
+        )
+        connection.execute(
+            "DELETE FROM semantic_documents WHERE document_id NOT IN (SELECT DISTINCT document_id FROM semantic_document_records)"
+        )
+        rebuild_fts(connection)
+        semantic_report: dict[str, Any] = {"enabled": False}
+        if config.embedding_enabled:
+            from .semantic import refresh_embeddings
+
+            semantic_candidate = _prepare_semantic_candidate(
+                config,
+                build_dir,
+                preserve_existing=preserve_semantic_candidate,
+            )
+            summary_cost = float(
+                run.data["stages"]["summarize"]
+                .get("report", {})
+                .get("cost_cny", 0.0)
+            )
+            remaining_cost = (
+                None
+                if max_cost_cny is None
+                else max(0.0, max_cost_cny - summary_cost)
+            )
+            semantic_report = refresh_embeddings(
+                config,
+                connection,
+                max_cost_cny=remaining_cost,
+                chroma_path=semantic_candidate,
+            )
+        report.update(
+            {
+                "knowledge": connection.execute(
+                    "SELECT COUNT(*) FROM knowledge"
+                ).fetchone()[0],
+                "semantic_documents": connection.execute(
+                    "SELECT COUNT(*) FROM semantic_documents"
+                ).fetchone()[0],
+                "semantic": semantic_report,
+            }
+        )
+
+    with run.stage(connection, "audit") as report:
+        audit = audit_connection(connection)
+        artifact_closure, _ = inspect_artifact_closure(
+            config,
+            database,
+            verify_hashes=verify_artifact_hashes,
+        )
+        audit["artifact_closure"] = artifact_closure
+        audit["checks"].append(
+            {
+                "name": "artifact_closure",
+                "passed": artifact_closure["complete"],
+                "detail": artifact_closure,
+            }
+        )
+        audit["passed"] = audit["passed"] and artifact_closure["complete"]
+        report.update(audit)
+        atomic_write_json(build_dir / "audit.json", audit)
+        if not audit["passed"]:
+            raise RuntimeError("Build audit failed")
+        connection.execute(
+            "UPDATE builds SET logical_digest=? WHERE build_id=?",
+            (audit["logical_digest"]["sha256"], build_id),
+        )
+
+    with run.stage(connection, "promote") as report:
+        if promote:
+            completion_row = connection.execute(
+                "SELECT value FROM metadata WHERE key='knowledge_completion_status'"
+            ).fetchone()
+            report.update(
+                _promote(
+                    config,
+                    build_id,
+                    database,
+                    semantic_candidate=semantic_candidate,
+                    completion_status=(
+                        str(completion_row[0]) if completion_row else "unknown"
+                    ),
+                )
+            )
+            promoted_at = report["promoted_at"]
+        else:
+            report.update({"promoted": False})
+            promoted_at = None
+        connection.execute(
+            "UPDATE builds SET status='complete',completed_at=?,promoted_at=? WHERE build_id=?",
+            (utc_now(), promoted_at, build_id),
+        )
+    return semantic_candidate
 
 
 def _build_locked(
@@ -1224,90 +1359,17 @@ def _build_locked(
                 )
             report.update(summary_result)
 
-        with run.stage(connection, "index") as report:
-            connection.execute(
-                "UPDATE semantic_documents SET record_count=(SELECT COUNT(*) FROM semantic_document_records sr WHERE sr.document_id=semantic_documents.document_id)"
-            )
-            connection.execute(
-                "DELETE FROM semantic_documents WHERE document_id NOT IN (SELECT DISTINCT document_id FROM semantic_document_records)"
-            )
-            rebuild_fts(connection)
-            semantic_report: dict[str, Any] = {"enabled": False}
-            if config.embedding_enabled:
-                from .semantic import refresh_embeddings
-
-                semantic_candidate = _prepare_semantic_candidate(config, build_dir)
-                summary_cost = float(
-                    run.data["stages"]["summarize"].get("report", {}).get("cost_cny", 0.0)
-                )
-                remaining_cost = (
-                    None if max_cost_cny is None else max(0.0, max_cost_cny - summary_cost)
-                )
-                semantic_report = refresh_embeddings(
-                    config,
-                    connection,
-                    max_cost_cny=remaining_cost,
-                    chroma_path=semantic_candidate,
-                )
-            report.update(
-                {
-                    "knowledge": connection.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0],
-                    "semantic_documents": connection.execute(
-                        "SELECT COUNT(*) FROM semantic_documents"
-                    ).fetchone()[0],
-                    "semantic": semantic_report,
-                }
-            )
-
-        with run.stage(connection, "audit") as report:
-            audit = audit_connection(connection)
-            artifact_closure, _ = inspect_artifact_closure(
-                config,
-                database,
-                verify_hashes=not hydrated_incremental,
-            )
-            audit["artifact_closure"] = artifact_closure
-            audit["checks"].append(
-                {
-                    "name": "artifact_closure",
-                    "passed": artifact_closure["complete"],
-                    "detail": artifact_closure,
-                }
-            )
-            audit["passed"] = audit["passed"] and artifact_closure["complete"]
-            report.update(audit)
-            atomic_write_json(build_dir / "audit.json", audit)
-            if not audit["passed"]:
-                raise RuntimeError("Build audit failed")
-            connection.execute(
-                "UPDATE builds SET logical_digest=? WHERE build_id=?",
-                (audit["logical_digest"]["sha256"], build_id),
-            )
-
-        with run.stage(connection, "promote") as report:
-            if promote:
-                completion_row = connection.execute(
-                    "SELECT value FROM metadata WHERE key='knowledge_completion_status'"
-                ).fetchone()
-                report.update(
-                    _promote(
-                        config,
-                        build_id,
-                        database,
-                        semantic_candidate=semantic_candidate,
-                        completion_status=(
-                            str(completion_row[0]) if completion_row else "unknown"
-                        ),
-                    )
-                )
-                promoted_at = report["promoted_at"]
-            else:
-                report.update({"promoted": False})
-                promoted_at = None
-            connection.execute(
-                "UPDATE builds SET status='complete',completed_at=?,promoted_at=? WHERE build_id=?",
-                (utc_now(), promoted_at, build_id),
-            )
+        semantic_candidate = _finish_index_audit_promote(
+            config,
+            run=run,
+            connection=connection,
+            database=database,
+            build_dir=build_dir,
+            build_id=build_id,
+            max_cost_cny=max_cost_cny,
+            promote=promote,
+            verify_artifact_hashes=not hydrated_incremental,
+        )
         run.complete()
         retention = (
             dict(run.data["stages"]["promote"].get("report", {}).get("retention") or {})
@@ -2088,6 +2150,121 @@ def update_incremental(
         )
 
 
+def _index_checkpoint_is_resumable(run_data: dict[str, Any]) -> bool:
+    stages = run_data.get("stages") or {}
+    required = ("discover", "snapshot", "ingest", "lineage", "summarize")
+    return (
+        run_data.get("status") == "failed"
+        and all((stages.get(name) or {}).get("status") == "complete" for name in required)
+        and (stages.get("index") or {}).get("status") == "failed"
+        and (stages.get("audit") or {}).get("status") == "pending"
+        and (stages.get("promote") or {}).get("status") == "pending"
+    )
+
+
+def _resume_failed_index_checkpoint(
+    config: ProfileConfig,
+    run_data: dict[str, Any],
+    *,
+    max_cost_cny: float | None,
+) -> dict[str, Any]:
+    build_id = str(run_data["build_id"])
+    build_dir = Path(str(run_data["build_dir"])).resolve()
+    builds_root = config.builds_dir.resolve()
+    if not build_dir.is_relative_to(builds_root):
+        raise RuntimeError("Failed build directory is outside the active profile")
+    database = build_dir / "codex_history.sqlite3"
+    semantic_candidate = build_dir / "semantic-candidate/chroma"
+    if not database.is_file() or not semantic_candidate.is_dir():
+        raise RuntimeError("Failed index checkpoint is missing its candidate state")
+
+    run = RunState.from_existing(config, run_data)
+    run.data["status"] = "running"
+    run.data["completed_at"] = None
+    for name in ("index", "audit", "promote"):
+        state = run.data["stages"][name]
+        state["status"] = "pending"
+        state["report"] = {}
+        for key in ("started_at", "completed_at", "error"):
+            state.pop(key, None)
+    run.save()
+
+    connection = connect(database)
+    try:
+        connection.execute(
+            "UPDATE builds SET status='running',completed_at=NULL,promoted_at=NULL WHERE build_id=?",
+            (build_id,),
+        )
+        connection.commit()
+        _finish_index_audit_promote(
+            config,
+            run=run,
+            connection=connection,
+            database=database,
+            build_dir=build_dir,
+            build_id=build_id,
+            max_cost_cny=max_cost_cny,
+            promote=True,
+            preserve_semantic_candidate=True,
+        )
+        run.complete()
+        summary_report = run.data["stages"]["summarize"].get("report", {})
+        semantic_report = (
+            run.data["stages"]["index"].get("report", {}).get("semantic", {})
+        )
+        summary_input = int(summary_report.get("input_tokens", 0))
+        summary_output = int(summary_report.get("output_tokens", 0))
+        embedding_input = int(semantic_report.get("input_tokens", 0))
+        summary_cost = float(summary_report.get("cost_cny", 0.0))
+        embedding_cost = float(semantic_report.get("actual_cost_cny", 0.0))
+        promote_report = run.data["stages"]["promote"].get("report", {})
+        return {
+            "status": "complete",
+            "build_id": build_id,
+            "kind": str(run.data["kind"]),
+            "database": str(database),
+            "build_dir": str(build_dir),
+            "promoted": True,
+            "usage": {
+                "summary_input_tokens": summary_input,
+                "summary_cached_input_tokens": int(
+                    summary_report.get("cached_input_tokens", 0)
+                ),
+                "summary_uncached_input_tokens": int(
+                    summary_report.get("uncached_input_tokens", summary_input)
+                ),
+                "summary_output_tokens": summary_output,
+                "embedding_input_tokens": embedding_input,
+                "total_api_tokens": summary_input + summary_output + embedding_input,
+                "summary_cost_cny": round(summary_cost, 6),
+                "embedding_cost_cny": round(embedding_cost, 6),
+                "total_cost_cny": round(summary_cost + embedding_cost, 6),
+                "model_response_cache_hits": int(
+                    summary_report.get("cache_hits", 0)
+                ),
+            },
+            "storage": actual_managed_storage(config, database),
+            "audit": read_json(build_dir / "audit.json"),
+            "run": read_json(run.path),
+            "retention": dict(promote_report.get("retention") or {}),
+            "recovery": {
+                "mode": "exact-index-checkpoint",
+                "resumed_from_build_id": build_id,
+                "reused": [
+                    "frozen authority database",
+                    "completed model summaries",
+                    "partial content-addressed semantic index",
+                ],
+                "note": (
+                    "Only a failed index stage with every authority stage complete "
+                    "can use this recovery path; audit and promotion still rerun."
+                ),
+            },
+        }
+    finally:
+        connection.close()
+
+
 def resume_latest_failed(
     config: ProfileConfig,
     *,
@@ -2102,6 +2279,13 @@ def resume_latest_failed(
     if not failed:
         raise RuntimeError("No failed build run is available to resume")
     previous = max(failed, key=lambda item: item[0])[1]
+    if _index_checkpoint_is_resumable(previous):
+        with file_lock(config.lock_path):
+            return _resume_failed_index_checkpoint(
+                config,
+                previous,
+                max_cost_cny=max_cost_cny,
+            )
     result = update_incremental(config, max_cost_cny=max_cost_cny)
     result["recovery"] = {
         "mode": "checkpoint-assisted-retry",
