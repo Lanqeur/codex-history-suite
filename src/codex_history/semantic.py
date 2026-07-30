@@ -19,6 +19,7 @@ from .util import canonical_json, utc_now
 
 
 COLLECTION_NAME = "codex_history"
+EMBEDDING_MAX_ATTEMPTS = 8
 
 
 @dataclass(frozen=True)
@@ -123,7 +124,7 @@ class EmbeddingClient:
 def embed_with_retry(
     client: EmbeddingClient,
     texts: list[str],
-    attempts: int = 3,
+    attempts: int = EMBEDDING_MAX_ATTEMPTS,
     *,
     config: ProfileConfig | None = None,
     run_id: str = "",
@@ -171,7 +172,9 @@ def embed_with_retry(
                     },
                 )
             if attempt < attempts:
-                time.sleep(min(8.0, 0.5 * (2 ** (attempt - 1))) + random.random() * 0.2)
+                time.sleep(
+                    min(20.0, 2 ** (attempt - 1)) + random.random()
+                )
     assert last_error is not None
     raise last_error
 
