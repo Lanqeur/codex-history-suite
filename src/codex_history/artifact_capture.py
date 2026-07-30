@@ -1052,37 +1052,44 @@ def _create_git_history_artifact(
     name = repository.fingerprint
     if repository.capture_mode.startswith("head-archive"):
         output = _temporary_artifact(build_dir, name, ".tar.gz")
-        _git(
-            config,
-            repository.root,
-            "archive",
-            "--format=tar.gz",
-            f"--prefix={repository.root.name}/",
-            "-o",
-            str(output),
-            repository.head_commit,
-            allow_network=False,
-        )
+        with tempfile.TemporaryDirectory(prefix="codex-history-git-") as temporary:
+            temporary_output = Path(temporary) / "history.tar.gz"
+            _git(
+                config,
+                repository.root,
+                "archive",
+                "--format=tar.gz",
+                f"--prefix={repository.root.name}/",
+                "-o",
+                str(temporary_output),
+                repository.head_commit,
+                allow_network=False,
+            )
+            shutil.move(temporary_output, output)
         with tarfile.open(output, "r:gz") as archive:
             archive.getmembers()
         return output, ".tar.gz", "git_head_archive"
     output = _temporary_artifact(build_dir, name, ".bundle")
-    _git(
-        config,
-        repository.root,
-        "bundle",
-        "create",
-        str(output),
-        "--all",
-        allow_network=config.artifact_git_allow_network,
-    )
-    subprocess.run(
-        ["git", "bundle", "verify", str(output)],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=config.artifact_git_command_timeout_seconds,
-    )
+    with tempfile.TemporaryDirectory(prefix="codex-history-git-") as temporary:
+        temporary_output = Path(temporary) / "history.bundle"
+        _git(
+            config,
+            repository.root,
+            "bundle",
+            "create",
+            str(temporary_output),
+            "--all",
+            allow_network=config.artifact_git_allow_network,
+        )
+        subprocess.run(
+            ["git", "bundle", "verify", str(temporary_output)],
+            cwd=repository.root,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=config.artifact_git_command_timeout_seconds,
+        )
+        shutil.move(temporary_output, output)
     return output, ".bundle", "git_bundle_all"
 
 

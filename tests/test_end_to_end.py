@@ -588,7 +588,7 @@ def test_optional_absolute_path_capture_uses_artifact_cas(portable_profile, tmp_
 
 
 def test_artifact_only_build_captures_document_and_git_checkpoint(
-    portable_profile, tmp_path: Path
+    portable_profile, tmp_path: Path, monkeypatch
 ):
     config, codex_home = portable_profile
     document = tmp_path / "release-notes.pdf"
@@ -653,6 +653,7 @@ def test_artifact_only_build_captures_document_and_git_checkpoint(
         artifact_capture_git_repositories=True,
         artifact_exclude_temporary=False,
     )
+    monkeypatch.chdir(tmp_path)
 
     dry_run = artifact_capture_plan(capture_config)
     assert dry_run["work_required"] is True
@@ -691,6 +692,7 @@ def test_artifact_only_build_captures_document_and_git_checkpoint(
         bundle_path = capture_config.cas_dir / bundle["cas_relative_path"]
         subprocess.run(
             ["git", "bundle", "verify", str(bundle_path)],
+            cwd=repository,
             check=True,
             capture_output=True,
             text=True,

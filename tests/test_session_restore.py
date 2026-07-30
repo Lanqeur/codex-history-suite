@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import sys
 from pathlib import Path
 
 from codex_history.conversation import resolve_threads
@@ -18,8 +19,8 @@ from conftest import add_transcript, goal_row
 
 
 def _fake_codex(tmp_path: Path) -> Path:
-    executable = tmp_path / "fake-codex"
-    executable.write_text(
+    script = tmp_path / "fake_codex.py"
+    script.write_text(
         """#!/usr/bin/env python3
 import json
 import os
@@ -72,8 +73,15 @@ for line in sys.stdin:
 """,
         encoding="utf-8",
     )
-    executable.chmod(executable.stat().st_mode | 0o111)
-    return executable
+    if os.name == "nt":
+        launcher = tmp_path / "fake-codex.cmd"
+        launcher.write_text(
+            f'@echo off\r\n"{sys.executable}" "%~dp0fake_codex.py" %*\r\n',
+            encoding="utf-8",
+        )
+        return launcher
+    script.chmod(script.stat().st_mode | 0o111)
+    return script
 
 
 def _build_restore_fixture(portable_profile, monkeypatch):
