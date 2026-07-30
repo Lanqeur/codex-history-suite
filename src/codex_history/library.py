@@ -405,7 +405,7 @@ def export_library(
     connection = connect(database, readonly=True)
     try:
         inventory = source_inventory(connection)
-        artifact_metadata = export_artifact_metadata(connection)
+        artifact_metadata = artifact_metadata_summary(connection)
     finally:
         connection.close()
     artifact_closure, artifact_entries = artifact_export_entries(

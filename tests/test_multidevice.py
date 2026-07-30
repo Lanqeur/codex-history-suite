@@ -201,6 +201,25 @@ def test_export_reuses_the_verified_active_build_audit(tmp_path: Path, monkeypat
     assert result["verified"] is True
 
 
+def test_export_streams_the_artifact_metadata_digest(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    _home, config = _device_profile(
+        tmp_path / "source",
+        "Source",
+        [("thread-source", "Source", "streamed-artifact-metadata")],
+    )
+
+    def unexpected_materialized_export(_connection: sqlite3.Connection):
+        raise AssertionError("export materialized all artifact metadata")
+
+    monkeypatch.setattr(
+        "codex_history.library.export_artifact_metadata",
+        unexpected_materialized_export,
+    )
+    result = export_library(config, tmp_path / "streamed-metadata.zip")
+    assert result["verified"] is True
+
+
 def test_new_bundle_generation_updates_same_lineage_and_preserves_previous(
     tmp_path: Path, monkeypatch
 ):
