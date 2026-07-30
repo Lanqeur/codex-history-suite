@@ -300,9 +300,20 @@ def _active_files(config: ProfileConfig, database: Path) -> list[tuple[Path, str
         if connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_chunks'"
         ).fetchone():
-            for row in connection.execute(
-                "SELECT DISTINCT cas_relative_path FROM source_chunks"
-            ):
+            has_source_files = bool(
+                connection.execute(
+                    "SELECT 1 FROM sqlite_master "
+                    "WHERE type='table' AND name='source_files'"
+                ).fetchone()
+            )
+            query = (
+                "SELECT DISTINCT sc.cas_relative_path FROM source_chunks sc "
+                "JOIN source_files sf ON sf.source_id=sc.source_id "
+                "WHERE sf.source_state='active'"
+                if has_source_files
+                else "SELECT DISTINCT cas_relative_path FROM source_chunks"
+            )
+            for row in connection.execute(query):
                 relative = str(row[0])
                 path = config.snapshots_dir / relative
                 if path.is_file():
@@ -312,7 +323,8 @@ def _active_files(config: ProfileConfig, database: Path) -> list[tuple[Path, str
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_files'"
         ).fetchone():
             for row in connection.execute(
-                "SELECT snapshot_manifest_path FROM source_files"
+                "SELECT snapshot_manifest_path FROM source_files "
+                "WHERE source_state='active'"
             ):
                 path = Path(str(row[0]))
                 if not path.is_file():

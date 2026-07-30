@@ -220,6 +220,40 @@ def test_export_streams_the_artifact_metadata_digest(tmp_path: Path, monkeypatch
     assert result["verified"] is True
 
 
+def test_export_excludes_snapshots_from_deleted_sources(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    _home, config = _device_profile(
+        tmp_path / "source",
+        "Source",
+        [
+            ("thread-active", "Active", "active-source"),
+            ("thread-deleted", "Deleted", "deleted-source"),
+        ],
+    )
+    source_files = sorted(config.source_roots[0].rglob("rollout-*.jsonl"))
+    assert len(source_files) == 2
+    archive = config.source_roots[0] / "archived_sessions"
+    archive.mkdir()
+    source_files[-1].rename(archive / source_files[-1].name)
+    update_incremental(config)
+
+    database = active_database(config)
+    assert database is not None
+    connection = connect(database, readonly=True)
+    try:
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM source_files WHERE source_state='deleted'"
+            ).fetchone()[0]
+            == 1
+        )
+    finally:
+        connection.close()
+
+    result = export_library(config, tmp_path / "active-snapshots-only.zip")
+    assert result["verified"] is True
+
+
 def test_new_bundle_generation_updates_same_lineage_and_preserves_previous(
     tmp_path: Path, monkeypatch
 ):
