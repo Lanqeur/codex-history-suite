@@ -183,6 +183,24 @@ def test_bundle_hash_verification_rejects_tampering(tmp_path: Path, monkeypatch)
     assert any("mismatch" in error for error in verification["errors"])
 
 
+def test_export_reuses_the_verified_active_build_audit(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    _home, config = _device_profile(
+        tmp_path / "source",
+        "Source",
+        [("thread-source", "Source", "trusted-build-audit")],
+    )
+
+    def unexpected_full_audit(_database: Path):
+        raise AssertionError("export repeated the full logical database audit")
+
+    monkeypatch.setattr(
+        "codex_history.library.audit_database", unexpected_full_audit
+    )
+    result = export_library(config, tmp_path / "trusted-audit.zip")
+    assert result["verified"] is True
+
+
 def test_new_bundle_generation_updates_same_lineage_and_preserves_previous(
     tmp_path: Path, monkeypatch
 ):

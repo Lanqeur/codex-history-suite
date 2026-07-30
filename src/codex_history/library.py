@@ -275,6 +275,24 @@ def _backup_database(source: Path, target: Path) -> None:
         target_connection.close()
 
 
+def _trusted_active_audit(
+    database: Path, active: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    build_id = str(active.get("build_id") or "")
+    if not build_id or database.parent.name != build_id:
+        return None
+    audit = read_json(database.parent / "audit.json", {}) or {}
+    digest = str((audit.get("logical_digest") or {}).get("sha256") or "")
+    if audit.get("passed") is not True or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return None
+    connection = connect(database, readonly=True)
+    try:
+        stored_digest = _stored_logical_digest(connection, active)
+    finally:
+        connection.close()
+    return audit if stored_digest == digest else None
+
+
 def _active_files(config: ProfileConfig, database: Path) -> list[tuple[Path, str, str]]:
     entries: dict[str, tuple[Path, str, str]] = {}
     connection = connect(database, readonly=True)
@@ -382,7 +400,7 @@ def export_library(
     identity = _profile_identity(config)
     catalog = load_catalog(config.home, create=True)
     active = active_info(config) or {}
-    audit = audit_database(database)
+    audit = _trusted_active_audit(database, active) or audit_database(database)
     history_coverage = knowledge_coverage(config, database, active=active)
     connection = connect(database, readonly=True)
     try:
