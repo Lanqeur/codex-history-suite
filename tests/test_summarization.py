@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from codex_history.knowledge import _semantic_projection, insert_model_ledger_it
 from codex_history.schema import connect
 from codex_history.summarize import _validate_writer_response, summarize_scopes
 
-from conftest import add_transcript
+from conftest import add_transcript, transcript_rows
 
 
 class FakeChatClient:
@@ -481,3 +482,101 @@ def test_incomplete_model_coverage_cannot_replace_active_build(portable_profile,
         update_incremental(model_config, max_cost_cny=1.0)
     assert active_info(config) == baseline_active
     assert Path(baseline["database"]).is_file()
+
+
+def test_incremental_model_recovers_a_record_omitted_by_batch_repairs(
+    portable_profile, monkeypatch
+):
+    config, codex_home = portable_profile
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    transcript = add_transcript(
+        codex_home,
+        "thread-coverage-recovery",
+        "Coverage recovery",
+        timestamp="2026-07-14T01:00:00Z",
+        label="baseline",
+    )
+    build_full(config)
+    appended: list[dict] = []
+    for suffix, timestamp in (
+        ("second", "2026-07-14T02:00:00Z"),
+        ("third", "2026-07-14T03:00:00Z"),
+    ):
+        rows = transcript_rows(
+            f"thread-coverage-recovery-{suffix}",
+            timestamp=timestamp,
+            label=suffix,
+        )
+        appended.extend(rows[1:])
+    with transcript.open("a", encoding="utf-8") as handle:
+        for row in appended:
+            handle.write(
+                json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n"
+            )
+
+    calls: list[tuple[str, list[str]]] = []
+
+    class OmitThenRecoverClient:
+        def __init__(self, settings=None):
+            pass
+
+        def complete(self, prompt: str):
+            payload = json.loads(prompt.split("INPUT:\n", 1)[1])
+            if "ledger_records" in payload:
+                record_id = payload["ledger_records"][0]["record_id"]
+                claim = "The updated scope has complete evidence coverage."
+                return (
+                    {
+                        "overview": claim,
+                        "claims": [{"text": claim, "record_ids": [record_id]}],
+                        "assets": [],
+                    },
+                    {"input_tokens": 10, "output_tokens": 5},
+                )
+            record_ids = [row["record_id"] for row in payload.get("records") or []]
+            stage = (
+                "missing"
+                if len(record_ids) == 1 and "invalid_response" in payload
+                else "batch"
+            )
+            calls.append((stage, record_ids))
+            declared = record_ids if len(record_ids) == 1 else record_ids[:-1]
+            return (
+                {
+                    "source_record_ids": declared,
+                    "ledger_items": [
+                        {
+                            "text": f"Consolidated {len(declared)} execution records.",
+                            "status": "executed",
+                            "category": "implementation",
+                            "record_ids": declared,
+                        }
+                    ],
+                    "no_new_fact_record_ids": [],
+                },
+                {"input_tokens": 10, "output_tokens": 5},
+            )
+
+    monkeypatch.setenv("FAKE_KEY", "test-key")
+    model_config = replace(
+        config,
+        summary_mode="openai-compatible",
+        summary_endpoint="https://example.invalid/v1",
+        summary_api_key_env="FAKE_KEY",
+        writer_endpoint="https://example.invalid/v1",
+        writer_api_key_env="FAKE_KEY",
+    )
+    monkeypatch.setattr(
+        "codex_history.summarize.ChatClient", OmitThenRecoverClient
+    )
+    completed = update_incremental(model_config, max_cost_cny=1.0)
+    report = completed["run"]["stages"]["summarize"]["report"]
+    assert report["coverage_complete"] is True
+    assert report["pending_after"] == 0
+    assert any(stage == "missing" for stage, _record_ids in calls)
+    assert any(
+        chunk["coverage_recovery_segments"] > 0
+        for scope in report["details"]
+        for chunk in scope["chunks"]
+    )
+    assert active_info(model_config)["knowledge_completion_status"] == "model_complete"

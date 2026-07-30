@@ -612,6 +612,26 @@ def _validate_ledger_response(
     return clean_items, no_new_ids
 
 
+def _validate_ledger_subset_response(
+    response: dict[str, Any], source_ids: list[str]
+) -> tuple[list[dict[str, Any]], list[str], list[str], list[str]]:
+    declared_raw = response.get("source_record_ids")
+    if not isinstance(declared_raw, list):
+        raise ValueError("incremental ledger source_record_ids is not an array")
+    declared = [str(value) for value in declared_raw]
+    if not declared or len(declared) != len(set(declared)):
+        raise ValueError(
+            "incremental ledger source_record_ids is empty or contains duplicates"
+        )
+    source_set = set(source_ids)
+    if not set(declared) <= source_set:
+        raise ValueError("incremental ledger source_record_ids contains unknown IDs")
+    items, no_new = _validate_ledger_response(response, declared)
+    declared_set = set(declared)
+    missing = [record_id for record_id in source_ids if record_id not in declared_set]
+    return items, no_new, declared, missing
+
+
 def _validate_writer_response(
     response: dict[str, Any], allowed_ids: set[str]
 ) -> dict[str, Any]:
@@ -701,6 +721,7 @@ def _reduce_incremental_records(
     details: list[dict[str, Any]] = []
     for index, chunk in enumerate(_chunks_with_limit(records, INCREMENTAL_CHUNK_CHARS)):
         source_ids = [str(row["record_id"]) for row in chunk]
+        records_by_id = {str(row["record_id"]): row for row in chunk}
         payload = {"scope_id": scope_id, "records": chunk}
         response, meta = _call_cached(
             config,
@@ -712,8 +733,17 @@ def _reduce_incremental_records(
             remaining_cost_cny=_remaining(max_cost_cny, totals["cost_cny"]),
         )
         _record_call(totals, meta)
+        segments: list[
+            tuple[
+                list[dict[str, Any]],
+                list[str],
+                dict[str, Any],
+                list[str],
+            ]
+        ]
         try:
             items, no_new = _validate_ledger_response(response, source_ids)
+            segments = [(items, no_new, meta, source_ids)]
         except ValueError as first_error:
             repair_payload = {
                 **payload,
@@ -732,25 +762,88 @@ def _reduce_incremental_records(
             )
             _record_call(totals, repair_meta)
             meta = repair_meta
-            items, no_new = _validate_ledger_response(response, source_ids)
+            try:
+                items, no_new = _validate_ledger_response(response, source_ids)
+                segments = [(items, no_new, meta, source_ids)]
+            except ValueError as repair_error:
+                items, no_new, declared_ids, missing_ids = (
+                    _validate_ledger_subset_response(response, source_ids)
+                )
+                if not missing_ids:
+                    segments = [(items, no_new, meta, declared_ids)]
+                else:
+                    segments = [(items, no_new, meta, declared_ids)]
+                    for missing_id in missing_ids:
+                        missing_payload = {
+                            "scope_id": scope_id,
+                            "records": [records_by_id[missing_id]],
+                            "invalid_response": response,
+                            "repair_error": str(repair_error),
+                        }
+                        missing_response, missing_meta = _call_cached(
+                            config,
+                            client,
+                            settings,
+                            stage="incremental-ledger-repair-missing",
+                            instruction=INCREMENTAL_LEDGER_PROMPT
+                            + "\nThe prior response omitted this record. This payload contains "
+                            "only the omitted record; cover it exactly.",
+                            payload=missing_payload,
+                            remaining_cost_cny=_remaining(
+                                max_cost_cny, totals["cost_cny"]
+                            ),
+                        )
+                        _record_call(totals, missing_meta)
+                        missing_items, missing_no_new = _validate_ledger_response(
+                            missing_response, [missing_id]
+                        )
+                        segments.append(
+                            (
+                                missing_items,
+                                missing_no_new,
+                                missing_meta,
+                                [missing_id],
+                            )
+                        )
         generation_id = stable_id("ledger-generation", scope_id, source_ids, length=40)
-        ids = insert_model_ledger_items(
-            connection,
-            scope_id=scope_id,
-            items=items,
-            generation_id=stable_id(generation_id, index, length=40),
-            build_id=build_id,
-            model=settings.model,
-            cache_key=str(meta["cache_key"]),
-        )
-        inserted_ids.extend(ids)
+        chunk_ids: list[str] = []
+        no_new_count = 0
+        cache_keys: list[str] = []
+        for segment_index, (items, no_new, segment_meta, segment_ids) in enumerate(
+            segments
+        ):
+            segment_generation_id = stable_id(generation_id, index, length=40)
+            if len(segments) > 1:
+                segment_generation_id = stable_id(
+                    generation_id,
+                    index,
+                    "coverage-segment",
+                    segment_index,
+                    segment_ids,
+                    length=40,
+                )
+            ids = insert_model_ledger_items(
+                connection,
+                scope_id=scope_id,
+                items=items,
+                generation_id=segment_generation_id,
+                build_id=build_id,
+                model=settings.model,
+                cache_key=str(segment_meta["cache_key"]),
+            )
+            chunk_ids.extend(ids)
+            no_new_count += len(no_new)
+            cache_keys.append(str(segment_meta["cache_key"]))
+        inserted_ids.extend(chunk_ids)
         details.append(
             {
                 "chunk": index,
                 "source_records": len(source_ids),
-                "ledger_records": len(ids),
-                "no_new_fact_records": len(no_new),
-                "cache_key": meta["cache_key"],
+                "ledger_records": len(chunk_ids),
+                "no_new_fact_records": no_new_count,
+                "cache_key": cache_keys[-1],
+                "cache_keys": cache_keys,
+                "coverage_recovery_segments": max(0, len(segments) - 1),
             }
         )
     return inserted_ids, details
