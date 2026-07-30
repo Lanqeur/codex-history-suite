@@ -9,7 +9,11 @@ from codex_history.pipeline import build_full
 from codex_history.pipeline import active_info, equivalence_audit, plan, update_incremental
 from codex_history.knowledge import _semantic_projection, insert_model_ledger_items
 from codex_history.schema import connect
-from codex_history.summarize import _validate_writer_response, summarize_scopes
+from codex_history.summarize import (
+    _validate_ledger_content_coverage,
+    _validate_writer_response,
+    summarize_scopes,
+)
 
 from conftest import add_transcript, transcript_rows
 
@@ -185,6 +189,31 @@ def test_writer_validation_reports_ids_outside_ledger_allowlist():
     }
     with pytest.raises(ValueError, match="record-from-source-evidence"):
         _validate_writer_response(response, {"record-1"})
+
+
+def test_ledger_content_coverage_can_reconcile_an_incomplete_source_manifest():
+    source_ids = ["record-1", "record-2"]
+    response = {
+        "source_record_ids": ["record-1"],
+        "ledger_items": [
+            {
+                "text": "Both source records contain execution evidence.",
+                "status": "executed",
+                "category": "implementation",
+                "record_ids": list(source_ids),
+            }
+        ],
+        "no_new_fact_record_ids": [],
+    }
+    items, no_new = _validate_ledger_content_coverage(response, source_ids)
+    assert items[0]["record_ids"] == source_ids
+    assert no_new == []
+
+    import pytest
+
+    response["ledger_items"][0]["record_ids"].append("record-unknown")
+    with pytest.raises(ValueError, match="invalid text or record references"):
+        _validate_ledger_content_coverage(response, source_ids)
 
 
 def test_evidence_linked_model_summary_and_cache(portable_profile, monkeypatch):

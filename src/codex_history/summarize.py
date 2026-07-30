@@ -632,6 +632,15 @@ def _validate_ledger_subset_response(
     return items, no_new, declared, missing
 
 
+def _validate_ledger_content_coverage(
+    response: dict[str, Any], source_ids: list[str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    return _validate_ledger_response(
+        {**response, "source_record_ids": source_ids},
+        source_ids,
+    )
+
+
 def _validate_writer_response(
     response: dict[str, Any], allowed_ids: set[str]
 ) -> dict[str, Any]:
@@ -766,45 +775,53 @@ def _reduce_incremental_records(
                 items, no_new = _validate_ledger_response(response, source_ids)
                 segments = [(items, no_new, meta, source_ids)]
             except ValueError as repair_error:
-                items, no_new, declared_ids, missing_ids = (
-                    _validate_ledger_subset_response(response, source_ids)
-                )
-                if not missing_ids:
-                    segments = [(items, no_new, meta, declared_ids)]
-                else:
-                    segments = [(items, no_new, meta, declared_ids)]
-                    for missing_id in missing_ids:
-                        missing_payload = {
-                            "scope_id": scope_id,
-                            "records": [records_by_id[missing_id]],
-                            "invalid_response": response,
-                            "repair_error": str(repair_error),
-                        }
-                        missing_response, missing_meta = _call_cached(
-                            config,
-                            client,
-                            settings,
-                            stage="incremental-ledger-repair-missing",
-                            instruction=INCREMENTAL_LEDGER_PROMPT
-                            + "\nThe prior response omitted this record. This payload contains "
-                            "only the omitted record; cover it exactly.",
-                            payload=missing_payload,
-                            remaining_cost_cny=_remaining(
-                                max_cost_cny, totals["cost_cny"]
-                            ),
-                        )
-                        _record_call(totals, missing_meta)
-                        missing_items, missing_no_new = _validate_ledger_response(
-                            missing_response, [missing_id]
-                        )
-                        segments.append(
-                            (
-                                missing_items,
-                                missing_no_new,
-                                missing_meta,
-                                [missing_id],
+                try:
+                    items, no_new = _validate_ledger_content_coverage(
+                        response, source_ids
+                    )
+                    segments = [(items, no_new, meta, source_ids)]
+                except ValueError:
+                    items, no_new, declared_ids, missing_ids = (
+                        _validate_ledger_subset_response(response, source_ids)
+                    )
+                    if not missing_ids:
+                        segments = [(items, no_new, meta, declared_ids)]
+                    else:
+                        segments = [(items, no_new, meta, declared_ids)]
+                        for missing_id in missing_ids:
+                            missing_payload = {
+                                "scope_id": scope_id,
+                                "records": [records_by_id[missing_id]],
+                                "invalid_response": response,
+                                "repair_error": str(repair_error),
+                            }
+                            missing_response, missing_meta = _call_cached(
+                                config,
+                                client,
+                                settings,
+                                stage="incremental-ledger-repair-missing",
+                                instruction=INCREMENTAL_LEDGER_PROMPT
+                                + "\nThe prior response omitted this record. This payload contains "
+                                "only the omitted record; cover it exactly.",
+                                payload=missing_payload,
+                                remaining_cost_cny=_remaining(
+                                    max_cost_cny, totals["cost_cny"]
+                                ),
                             )
-                        )
+                            _record_call(totals, missing_meta)
+                            missing_items, missing_no_new = (
+                                _validate_ledger_response(
+                                    missing_response, [missing_id]
+                                )
+                            )
+                            segments.append(
+                                (
+                                    missing_items,
+                                    missing_no_new,
+                                    missing_meta,
+                                    [missing_id],
+                                )
+                            )
         generation_id = stable_id("ledger-generation", scope_id, source_ids, length=40)
         chunk_ids: list[str] = []
         no_new_count = 0
