@@ -49,7 +49,8 @@ STATUS_STRENGTH = {
 RETRIEVAL_ELIGIBILITY_SQL = (
     "COALESCE(json_extract(k.metadata_json,'$.retrieval_eligible'),1)!=0 "
     "AND NOT (k.tier='asset' AND "
-    "json_extract(k.metadata_json,'$.derived_by')='deterministic-asset-classifier-v1')"
+    "json_extract(k.metadata_json,'$.derived_by') IN ("
+    "'deterministic-asset-classifier-v1','deterministic-user-signal-v2'))"
 )
 QUERY_TOKEN_RE = re.compile(r'-?"[^"]+"|-?\S+')
 _QUERY_VECTOR_CACHE: dict[str, list[float]] = {}
@@ -519,6 +520,29 @@ def lexical_row_candidates(
     return ranks, engines
 
 
+def diversify_scope_results(
+    rows: list[dict[str, Any]],
+    *,
+    limit: int,
+    max_per_scope: int = 2,
+) -> list[dict[str, Any]]:
+    if limit < 2 or len({str(row["scope_id"]) for row in rows}) < 2:
+        return rows[:limit]
+    selected: list[dict[str, Any]] = []
+    overflow: list[dict[str, Any]] = []
+    scope_counts: dict[str, int] = defaultdict(int)
+    for row in rows:
+        scope_id = str(row["scope_id"])
+        if scope_counts[scope_id] < max_per_scope:
+            selected.append(row)
+            scope_counts[scope_id] += 1
+        else:
+            overflow.append(row)
+    if len(selected) < limit:
+        selected.extend(overflow[: limit - len(selected)])
+    return selected[:limit]
+
+
 def search_records(
     connection: sqlite3.Connection,
     query: str,
@@ -541,6 +565,7 @@ def search_records(
     exclude_scope_range: bool = False,
     include_history: bool = False,
     retrieval: str = "hybrid",
+    diversify_scopes: bool = True,
 ) -> list[dict[str, Any]]:
     scope_values = list(dict.fromkeys(scopes))
     excluded_scope_values = list(dict.fromkeys(exclude_scopes))
@@ -733,6 +758,8 @@ def search_records(
             existing["duplicate_scope_ids"].append(row["scope_id"])
     for row in deduplicated:
         row["duplicate_count"] = len(row["duplicate_record_ids"])
+    if diversify_scopes and not scope_values:
+        return diversify_scope_results(deduplicated, limit=limit)
     return deduplicated[:limit]
 
 

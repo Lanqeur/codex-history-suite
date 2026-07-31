@@ -28,13 +28,13 @@ LOGICAL_TABLES: dict[str, tuple[str, ...]] = {
     ),
     "turns": (
         "turn_id", "thread_id", "turn_seq", "source_turn_id", "started_at", "completed_at",
-        "status", "user_text", "assistant_text", "tool_call_count", "tool_output_count",
-        "event_count", "content_sha256", "metadata_json",
+        "status", "tool_call_count", "tool_output_count", "event_count", "content_sha256",
+        "metadata_json",
     ),
     "canonical_events": (
         "event_id", "content_sha256", "source_id", "thread_id", "turn_id", "line_no",
-        "byte_start", "byte_end", "timestamp", "event_type", "payload_type", "role", "text",
-        "tool_name", "call_id", "raw_json", "metadata_json",
+        "byte_start", "byte_end", "timestamp", "event_type", "payload_type", "role",
+        "tool_name", "call_id", "metadata_json",
     ),
     "scopes": (
         "scope_id", "scope_type", "scope_title", "thread_ids_json", "thread_titles_json",
@@ -102,6 +102,18 @@ LOGICAL_TABLES: dict[str, tuple[str, ...]] = {
     "aliases": ("alias", "canonical", "alias_kind", "weight"),
 }
 
+LOGICAL_ORDER_BY: dict[str, tuple[str, ...]] = {
+    "canonical_events": ("source_id", "line_no"),
+    "turns": ("thread_id", "turn_seq"),
+    "evidence_occurrences": (
+        "evidence_id",
+        "thread_id",
+        "turn_seq",
+        "position",
+    ),
+}
+LOGICAL_DIGEST_SCHEMA_VERSION = "codex-history-logical-digest-v3"
+
 
 EQUIVALENCE_AUTHORITY_TABLES = {
     "source_files",
@@ -134,7 +146,18 @@ def table_digest(
     columns = tuple(columns)
     if not _table_exists(connection, table):
         return 0, "missing"
-    query = f"SELECT {','.join(columns)} FROM {table} ORDER BY {','.join(columns)}"
+    order_by = LOGICAL_ORDER_BY.get(table)
+    if not order_by:
+        primary_key = sorted(
+            (
+                (int(row["pk"]), str(row["name"]))
+                for row in connection.execute(f"PRAGMA table_info({table})")
+                if int(row["pk"])
+            ),
+            key=lambda item: item[0],
+        )
+        order_by = tuple(name for _ordinal, name in primary_key) or columns
+    query = f"SELECT {','.join(columns)} FROM {table} ORDER BY {','.join(order_by)}"
     digest = hashlib.sha256()
     count = 0
     for row in connection.execute(query):
@@ -161,7 +184,11 @@ def logical_digest(connection: sqlite3.Connection) -> dict[str, Any]:
         count, digest = table_digest(connection, table, columns)
         tables[table] = {"rows": count, "sha256": digest}
         aggregate.update(f"{table}:{count}:{digest}\n".encode("utf-8"))
-    return {"sha256": aggregate.hexdigest(), "tables": tables}
+    return {
+        "schema_version": LOGICAL_DIGEST_SCHEMA_VERSION,
+        "sha256": aggregate.hexdigest(),
+        "tables": tables,
+    }
 
 
 def audit_connection(connection: sqlite3.Connection) -> dict[str, Any]:

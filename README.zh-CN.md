@@ -216,6 +216,8 @@ python3 scripts/codex_history.py repair --audit-pollution --json
 python3 scripts/codex_history.py repair --repair-pollution --max-cost-cny N --json
 ```
 
+确定性 Asset 只作为导航层：每个符合条件的真实用户事件最多晋升一条清洗后的原子主张。Goal 状态、环境/插件内部上下文、助手消息和工具输入输出仍完整保留在 Core、Evidence 与原始 transcript 中，但不会复制到高层 Asset。宽泛检索会在最终排序后做 scope 多样化，避免最近活跃的单一会话挤占整个上下文；显式指定 scope 时仍保持聚焦检索。
+
 修复会克隆 active SQLite，仅在候选库中暂停可能漂移的 external-content FTS 触发器，移除旧式递归 Asset/ledger 及其派生引用，用模型重建受影响摘要，从权威主表恢复 FTS，并把旧导入 Overview 归一为带 `valid_to/supersedes` 的历史版本。只有 SQLite、外键、FTS、Evidence、artifact closure 与污染审计全部通过才会原子提升；原始 transcript、canonical event、Evidence 和 artifact 不会被删除。纯生命周期修复模型费用为零。
 
 ## 增量等价约束

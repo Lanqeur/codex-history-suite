@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.2 - 2026-07-31
+
+- Replace full-message deterministic Assets with one cleaned, atomic first-party claim per user event; strip injected environment/Goal/plugin context and keep Goal, tool, assistant, Core, Evidence, transcript, and Overview authority intact.
+- Detect and migrate `deterministic-user-signal-v2` pollution in a rollback-safe, zero-summary repair path. Pure Asset repairs skip fact-block/Overview rewrites, update FTS incrementally, enforce protected-authority fingerprints, and report scope-density changes.
+- Diversify broad retrieval across scopes after ranking and exact-content collapse so one recently active thread cannot monopolize the high-level context window; explicit scope queries retain their focused behavior.
+- Stream logical digests in stable indexed order and rely on canonical content SHA commitments instead of reserializing already-hashed transcript text, eliminating multi-gigabyte temporary sorts during large-library audits.
+
 ## 0.10.1 - 2026-07-22
 
 - Fence Codex History query commands, outputs, and pure retrieval synthesis from the model-promotion path while preserving first-party user statements and mixed turns with real execution evidence.

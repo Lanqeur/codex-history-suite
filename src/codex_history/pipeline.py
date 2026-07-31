@@ -543,8 +543,13 @@ def pollution_repair_plan(config: ProfileConfig) -> dict[str, Any]:
         estimated_writer_input_tokens / 1_000_000 * config.writer_input_price_cny
         + estimated_writer_output_tokens / 1_000_000 * config.writer_output_price_cny
     )
+    migrated_asset_chars = int(
+        audit["overpromoted_user_assets"]["text_chars"]
+    )
     estimated_embedding_tokens = (
-        estimated_summary_output_tokens + estimated_writer_output_tokens
+        estimated_summary_output_tokens
+        + estimated_writer_output_tokens
+        + migrated_asset_chars // 2
         if config.embedding_enabled
         else 0
     )
@@ -557,7 +562,7 @@ def pollution_repair_plan(config: ProfileConfig) -> dict[str, Any]:
         estimated_reducer_cost + estimated_writer_cost + estimated_embedding_cost
     )
     return {
-        "schema_version": "codex-history-pollution-repair-plan-v1",
+        "schema_version": "codex-history-pollution-repair-plan-v2",
         "created_at": utc_now(),
         "database": str(database),
         "active_build_id": (active_info(config) or {}).get("build_id"),
@@ -573,6 +578,9 @@ def pollution_repair_plan(config: ProfileConfig) -> dict[str, Any]:
         "estimated_reducer_cost_cny": round(estimated_reducer_cost, 6),
         "estimated_writer_cost_cny": round(estimated_writer_cost, 6),
         "estimated_embedding_cost_cny": round(estimated_embedding_cost, 6),
+        "estimated_atomic_asset_embedding_tokens_upper_bound": (
+            migrated_asset_chars // 2 if config.embedding_enabled else 0
+        ),
         "estimated_summary_cost_cny": round(
             estimated_reducer_cost + estimated_writer_cost, 6
         ),
@@ -636,6 +644,7 @@ def repair_knowledge_pollution(
         semantic_candidate: Path | None = None
         try:
             from .pollution import (
+                atomic_asset_only_repair,
                 finalize_pollution_repair,
                 pollution_audit,
                 prepare_pollution_repair,
@@ -664,8 +673,14 @@ def repair_knowledge_pollution(
                     }
                 )
             with run.stage(connection, "ingest") as report:
-                suspend_knowledge_fts_triggers(connection)
-                report["knowledge_fts_triggers_suspended"] = True
+                targeted_asset_repair = atomic_asset_only_repair(
+                    repair_plan["audit"]
+                )
+                if not targeted_asset_repair:
+                    suspend_knowledge_fts_triggers(connection)
+                report["knowledge_fts_triggers_suspended"] = (
+                    not targeted_asset_repair
+                )
                 preparation = prepare_pollution_repair(
                     connection, build_id=build_id
                 )
@@ -701,9 +716,16 @@ def repair_knowledge_pollution(
                     )
                 )
                 report["relations"] = rebuild_conservative_relations(connection)
-                restore_knowledge_fts_triggers(connection)
-                rebuild_fts(connection)
-                report["knowledge_fts_rebuilt_from_authority"] = True
+                fts_suspended = bool(
+                    run.data["stages"]["ingest"]["report"].get(
+                        "knowledge_fts_triggers_suspended"
+                    )
+                )
+                if fts_suspended:
+                    restore_knowledge_fts_triggers(connection)
+                    rebuild_fts(connection)
+                report["knowledge_fts_rebuilt_from_authority"] = fts_suspended
+                report["knowledge_fts_incrementally_updated"] = not fts_suspended
                 semantic_report: dict[str, Any] = {"enabled": False}
                 if config.embedding_enabled:
                     from .semantic import refresh_embeddings

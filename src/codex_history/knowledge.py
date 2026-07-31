@@ -45,11 +45,16 @@ HISTORY_OUTPUT_MARKERS = (
     '"semantic_expansions"',
     '"retrieval_score"',
 )
-ENVIRONMENT_CONTEXT_RE = re.compile(
-    r"<environment_context>.*?</environment_context>\s*",
+INJECTED_CONTEXT_RE = re.compile(
+    r"<(?P<tag>"
+    r"environment_context|codex_internal_context|permissions instructions|"
+    r"collaboration_mode|skills_instructions|apps_instructions|plugins_instructions"
+    r")(?:\s+[^>]*)?>.*?</(?P=tag)>\s*",
     re.IGNORECASE | re.DOTALL,
 )
-MAX_DETERMINISTIC_ASSET_CHARS = 1_600
+CLAIM_BOUNDARY_RE = re.compile(r"(?<=[。！？!?；;])\s*|\n+")
+MAX_DETERMINISTIC_ASSET_CHARS = 600
+MIN_DETERMINISTIC_ASSET_CHARS = 8
 MIN_HISTORY_USER_ASSERTION_CHARS = 800
 DEFAULT_ALIASES = (
     ("wsl2", "wsl", "technical", 1.0),
@@ -113,29 +118,44 @@ def _event_category(event: ParsedEvent) -> str:
     }.get(event.role, "event")
 
 
-def _asset_types(event: ParsedEvent) -> list[str]:
-    # Tool and assistant events remain first-class Core/Evidence. Promoting their
-    # full payloads with keyword regexes creates recursive retrieval echoes and
-    # lets large command output overwhelm curated/model-authored assets.
-    if event.role not in {"user", "goal"}:
-        return []
-    text = event.text
-    result: list[str] = []
-    if event.role == "user" and PREFERENCE_RE.search(text):
-        result.append("preferences")
-    if event.role == "user" and DECISION_RE.search(text):
-        result.append("decisions")
-    if event.role == "user" and FAILURE_RE.search(text):
-        result.append("failures")
-    if event.role == "user" and UNRESOLVED_RE.search(text):
-        result.append("unresolved")
-    if event.role == "goal" and "[complete]" not in text.casefold() and "[completed]" not in text.casefold():
-        result.append("unresolved")
-    return result
+def clean_user_fact_text(text: str) -> str:
+    return normalize_text(INJECTED_CONTEXT_RE.sub("", text))
 
 
-def _deterministic_asset_text(event: ParsedEvent) -> str:
-    return truncate(normalize_text(event.text), MAX_DETERMINISTIC_ASSET_CHARS)
+def deterministic_asset_claim(event: ParsedEvent) -> tuple[str, str] | None:
+    # Goal state and injected system context remain available in Core/Evidence.
+    # Asset is a compact navigation layer for an explicit first-party user claim.
+    if event.role != "user":
+        return None
+    cleaned = INJECTED_CONTEXT_RE.sub("", event.text).strip()
+    if not cleaned:
+        return None
+    claims = [
+        normalize_text(part).lstrip("-*#>0123456789.、) ")
+        for part in CLAIM_BOUNDARY_RE.split(cleaned)
+    ]
+    claims = [
+        claim
+        for claim in claims
+        if len(claim) >= MIN_DETERMINISTIC_ASSET_CHARS
+    ]
+    if not claims:
+        return None
+    classifiers = (
+        ("decisions", DECISION_RE),
+        ("failures", FAILURE_RE),
+        ("unresolved", UNRESOLVED_RE),
+        ("preferences", PREFERENCE_RE),
+    )
+    for asset_type, pattern in classifiers:
+        for index, claim in enumerate(claims):
+            if not pattern.search(claim):
+                continue
+            selected = claim
+            if len(selected) < 80 and index + 1 < len(claims):
+                selected = f"{selected} {claims[index + 1]}"
+            return asset_type, truncate(selected, MAX_DETERMINISTIC_ASSET_CHARS)
+    return None
 
 
 def _looks_like_history_output(text: str) -> bool:
@@ -205,7 +225,7 @@ def history_user_assertion_eligible(user_text: str, pure_retrieval: bool) -> boo
 
 
 def _user_fact_text(text: str) -> str:
-    return normalize_text(ENVIRONMENT_CONTEXT_RE.sub("", text))
+    return clean_user_fact_text(text)
 
 
 def insert_source_snapshot(connection: sqlite3.Connection, snapshot: SnapshotFile) -> None:
@@ -1117,7 +1137,9 @@ def _insert_incremental_knowledge(
                 "ingest_build_id": build_id,
             },
         )
-        for asset_type in _asset_types(event):
+        asset_claim = deterministic_asset_claim(event)
+        if asset_claim:
+            asset_type, asset_text = asset_claim
             _insert_record(
                 connection,
                 record_id=stable_id(
@@ -1129,7 +1151,7 @@ def _insert_incremental_knowledge(
                 scope_type="thread",
                 scope_title=parsed.title,
                 category=asset_type,
-                text=_deterministic_asset_text(event),
+                text=asset_text,
                 status=status,
                 status_group=status_group,
                 evidence_refs=[evidence_id],
@@ -1139,7 +1161,8 @@ def _insert_incremental_knowledge(
                 occurred_start_at=event.timestamp,
                 occurred_end_at=event.timestamp,
                 metadata={
-                    "derived_by": "deterministic-user-signal-v2",
+                    "derived_by": "deterministic-user-signal-v3",
+                    "promotion_policy": "atomic-user-claim-v1",
                     "event_id": event.event_id,
                     "retrieval_eligible": True,
                     "incremental_append": True,
@@ -1280,7 +1303,9 @@ def insert_parsed_thread(
             },
         )
         scope_evidence += 1
-        for asset_type in _asset_types(event):
+        asset_claim = deterministic_asset_claim(event)
+        if asset_claim:
+            asset_type, asset_text = asset_claim
             _insert_record(
                 connection,
                 record_id=stable_id("record", "asset", asset_type, parsed.thread_id, event.event_id),
@@ -1290,7 +1315,7 @@ def insert_parsed_thread(
                 scope_type="thread",
                 scope_title=parsed.title,
                 category=asset_type,
-                text=_deterministic_asset_text(event),
+                text=asset_text,
                 status=status,
                 status_group=status_group,
                 evidence_refs=[evidence_id],
@@ -1300,7 +1325,8 @@ def insert_parsed_thread(
                 occurred_start_at=event.timestamp,
                 occurred_end_at=event.timestamp,
                 metadata={
-                    "derived_by": "deterministic-user-signal-v2",
+                    "derived_by": "deterministic-user-signal-v3",
+                    "promotion_policy": "atomic-user-claim-v1",
                     "event_id": event.event_id,
                     "retrieval_eligible": True,
                     **ingest_metadata,

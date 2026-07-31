@@ -228,7 +228,7 @@ Paid builds require an explicit `--max-cost-cny` after reviewing the dry-run. Ev
 
 ## Retrieval-Pollution Guard
 
-History-query commands and outputs remain traceable Core/Evidence but cannot feed their own retrieved synthesis back into ledger, Asset, or Overview promotion. Pure History research is quarantined from promotion; a long first-party user statement is retained as user context, and a mixed turn that continues into real edits/tests keeps those execution facts. Assistant and tool payloads never become deterministic Assets, and exact same-tier search duplicates are collapsed at display time while preserving every Record ID.
+History-query commands and outputs remain traceable Core/Evidence but cannot feed their own retrieved synthesis back into ledger, Asset, or Overview promotion. Pure History research is quarantined from promotion; a long first-party user statement is retained as user context, and a mixed turn that continues into real edits/tests keeps those execution facts. Assistant, tool, Goal-state, and injected internal-context payloads never become deterministic Assets. Each eligible user event contributes at most one cleaned atomic claim, and broad retrieval diversifies high-level results across scopes after collapsing exact duplicates. Every original Record ID and evidence path remains available below that navigation layer.
 
 Audit and repair an older or repeatedly incremented library with a dry-run first:
 
