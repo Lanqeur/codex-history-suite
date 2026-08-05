@@ -1843,7 +1843,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--codex-bin",
         type=Path,
         default=None,
-        help="target Codex executable (default: codex on PATH)",
+        help=(
+            "target Codex executable (default: CODEX_CLI_PATH, desktop app, "
+            "or PATH)"
+        ),
     )
     restore.add_argument(
         "--cwd",

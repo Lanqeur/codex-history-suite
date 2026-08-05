@@ -194,7 +194,30 @@ def knowledge_coverage(
     database: Path,
     *,
     active: Mapping[str, Any] | None = None,
+    prefer_active_manifest: bool = False,
 ) -> dict[str, Any]:
+    if prefer_active_manifest and active:
+        cached = active.get("history_coverage")
+        if (
+            isinstance(cached, Mapping)
+            and cached.get("schema_version") == COVERAGE_SCHEMA
+        ):
+            active_generation = str(active.get("source_generation_id") or "")
+            cached_generation = str(cached.get("source_generation_id") or "")
+            if active_generation and active_generation == cached_generation:
+                result = dict(cached)
+                result.update(
+                    {
+                        "reported_at": utc_now(),
+                        "source_roots": [str(path) for path in config.source_roots],
+                        "include_archived": config.include_archived,
+                        "incremental_ready": bool(
+                            active.get("incremental_ready", False)
+                        ),
+                        "coverage_cache_basis": "active-manifest",
+                    }
+                )
+                return result
     connection = connect(database, readonly=True)
     try:
         metadata = _metadata(connection)

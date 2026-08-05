@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from codex_history.cli import _replace_with_runtime
 from codex_history.config import (
     default_codex_homes,
     default_data_home,
@@ -86,3 +88,25 @@ def test_invalid_estimation_ratio_is_rejected(tmp_path):
     )
     with pytest.raises(ValueError, match="cached_input_ratio"):
         load_config(tmp_path)
+
+
+def test_windows_runtime_handoff_preserves_process_arguments(monkeypatch):
+    observed = {}
+
+    def fake_run(command, *, env, check):
+        observed.update(command=command, environment=env, check=check)
+        return SimpleNamespace(returncode=7)
+
+    monkeypatch.setattr("codex_history.cli.subprocess.run", fake_run)
+    command = ["runtime-python", "entry.py", "search", "multi word query"]
+    with pytest.raises(SystemExit) as error:
+        _replace_with_runtime(
+            Path("runtime-python"),
+            command,
+            {"CODEX_HISTORY_RUNTIME_ACTIVE": "1"},
+            platform_name="nt",
+        )
+    assert error.value.code == 7
+    assert observed["command"] == command
+    assert observed["environment"]["CODEX_HISTORY_RUNTIME_ACTIVE"] == "1"
+    assert observed["check"] is False

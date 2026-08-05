@@ -429,6 +429,21 @@ def _maybe_reexec_runtime(config, argv: list[str]) -> None:
         command = [str(runtime), entry_script, *argv]
     else:
         command = [str(runtime), "-m", "codex_history.cli", *argv]
+    _replace_with_runtime(runtime, command, environment)
+
+
+def _replace_with_runtime(
+    runtime: Path,
+    command: list[str],
+    environment: dict[str, str],
+    *,
+    platform_name: str | None = None,
+) -> None:
+    if (platform_name or os.name) == "nt":
+        # CPython implements execve through a new process on Windows. Running it
+        # explicitly preserves inherited stdio and Windows argument quoting.
+        result = subprocess.run(command, env=environment, check=False)
+        raise SystemExit(result.returncode)
     os.execve(str(runtime), command, environment)
 
 
@@ -456,6 +471,7 @@ def _status(config) -> dict[str, Any]:
                     }
                 )
     database = active_database(config)
+    active = active_info(config)
     counts: dict[str, int] = {}
     if database:
         connection = connect(database, readonly=True)
@@ -466,11 +482,16 @@ def _status(config) -> dict[str, Any]:
             connection.close()
     return {
         "profile": config.name,
-        "active": active_info(config),
+        "active": active,
         "database": str(database) if database else None,
         "counts": counts,
         "history_coverage": (
-            knowledge_coverage(config, database, active=active_info(config))
+            knowledge_coverage(
+                config,
+                database,
+                active=active,
+                prefer_active_manifest=True,
+            )
             if database
             else None
         ),
@@ -877,8 +898,14 @@ def main(argv: list[str] | None = None) -> int:
         database = active_database(config)
         if not database:
             raise RuntimeError("No active database")
+        active = active_info(config)
         _print(
-            knowledge_coverage(config, database, active=active_info(config)),
+            knowledge_coverage(
+                config,
+                database,
+                active=active,
+                prefer_active_manifest=True,
+            ),
             as_json=args.json,
         )
         return 0

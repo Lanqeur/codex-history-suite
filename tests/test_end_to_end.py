@@ -15,7 +15,7 @@ from codex_history.artifact_capture import (
 )
 from codex_history.cli import main as cli_main
 from codex_history.audit import audit_database
-from codex_history.coverage import knowledge_coverage
+from codex_history.coverage import COVERAGE_SCHEMA, knowledge_coverage
 from codex_history.pipeline import (
     active_database,
     artifact_capture_plan,
@@ -28,8 +28,44 @@ from codex_history.pipeline import (
 )
 from codex_history.schema import connect, initialize
 from codex_history.source import classify_changes, discover_sources, snapshot_source
-
 from conftest import add_transcript, goal_row
+
+
+def test_coverage_can_reuse_matching_active_manifest(portable_profile, tmp_path):
+    config, _codex_home = portable_profile
+    cached = {
+        "schema_version": COVERAGE_SCHEMA,
+        "source_generation_id": "generation-cached",
+        "latest_activity_at": "2026-07-30T06:07:13.980Z",
+        "thread_count": 55,
+    }
+    active = {
+        "source_generation_id": "generation-cached",
+        "incremental_ready": True,
+        "history_coverage": cached,
+    }
+    result = knowledge_coverage(
+        config,
+        tmp_path / "database-does-not-need-to-exist.sqlite3",
+        active=active,
+        prefer_active_manifest=True,
+    )
+    assert result["latest_activity_at"] == cached["latest_activity_at"]
+    assert result["coverage_cache_basis"] == "active-manifest"
+    assert result["source_roots"] == [str(path) for path in config.source_roots]
+    assert result["incremental_ready"] is True
+
+    database = tmp_path / "mismatched.sqlite3"
+    connection = connect(database)
+    initialize(connection)
+    connection.close()
+    mismatch = knowledge_coverage(
+        config,
+        database,
+        active={**active, "source_generation_id": "generation-new"},
+        prefer_active_manifest=True,
+    )
+    assert "coverage_cache_basis" not in mismatch
 
 
 def test_failed_index_can_resume_the_exact_candidate(

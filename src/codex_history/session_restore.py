@@ -478,19 +478,44 @@ class _AppServerClient:
         self.stderr_file.close()
 
 
-def _codex_binary(value: Path | None) -> Path:
+def _codex_binary(
+    value: Path | None,
+    *,
+    platform_name: str | None = None,
+) -> Path:
     if value:
         path = value.expanduser().resolve()
-    else:
-        discovered = shutil.which("codex")
-        if not discovered:
-            raise FileNotFoundError(
-                "Codex executable not found on PATH; pass --codex-bin explicitly"
-            )
-        path = Path(discovered).resolve()
-    if not path.is_file():
-        raise FileNotFoundError(f"Codex executable not found: {path}")
-    return path
+        if not path.is_file():
+            raise FileNotFoundError(f"Codex executable not found: {path}")
+        return path
+
+    candidates: list[Path] = []
+    configured = os.environ.get("CODEX_CLI_PATH")
+    if configured:
+        candidates.append(Path(configured).expanduser())
+    if (platform_name or os.name) == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            install_root = Path(local_app_data) / "OpenAI" / "Codex" / "bin"
+            if install_root.is_dir():
+                candidates.extend(
+                    sorted(
+                        install_root.glob("*/codex.exe"),
+                        key=lambda item: item.stat().st_mtime_ns,
+                        reverse=True,
+                    )
+                )
+    discovered = shutil.which("codex")
+    if discovered:
+        candidates.append(Path(discovered))
+    for candidate in candidates:
+        path = candidate.resolve()
+        if path.is_file():
+            return path
+    raise FileNotFoundError(
+        "Codex executable not found in CODEX_CLI_PATH, the desktop app install, "
+        "or PATH; pass --codex-bin explicitly"
+    )
 
 
 def _codex_version(codex_bin: Path) -> str:

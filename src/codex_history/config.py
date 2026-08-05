@@ -20,7 +20,7 @@ def default_data_home(
     home: Path | None = None,
 ) -> Path:
     platform = platform or sys.platform
-    env = env or os.environ
+    env = os.environ if env is None else env
     home = home or Path.home()
     override = env.get("CODEX_HISTORY_HOME")
     if override:
@@ -41,7 +41,7 @@ def default_codex_homes(
     home: Path | None = None,
 ) -> list[Path]:
     platform = platform or sys.platform
-    env = env or os.environ
+    env = os.environ if env is None else env
     home = home or Path.home()
     candidates: list[Path] = []
     explicit = env.get("CODEX_HOME")

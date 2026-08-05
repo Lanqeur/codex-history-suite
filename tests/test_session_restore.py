@@ -11,6 +11,7 @@ from codex_history.pipeline import build_full
 from codex_history.schema import connect
 from codex_history.session_restore import (
     DEFAULT_RESTORE_TITLE_CHARS,
+    _codex_binary,
     materialize_thread_snapshot,
     restore_native_thread,
 )
@@ -127,6 +128,19 @@ def _build_restore_fixture(portable_profile, monkeypatch):
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
     built = build_full(config)
     return config, built
+
+
+def test_windows_codex_discovery_prefers_desktop_cli(tmp_path: Path, monkeypatch):
+    desktop_cli = tmp_path / "OpenAI/Codex/bin/current/codex.exe"
+    desktop_cli.parent.mkdir(parents=True)
+    desktop_cli.write_bytes(b"desktop-codex")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.delenv("CODEX_CLI_PATH", raising=False)
+    monkeypatch.setattr(
+        "codex_history.session_restore.shutil.which",
+        lambda _name: str(tmp_path / "WindowsApps/codex.exe"),
+    )
+    assert _codex_binary(None, platform_name="nt") == desktop_cli.resolve()
 
 
 def test_materialized_restore_preserves_trace_and_deduplicates_images(

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Preserve Windows stdio and multi-word arguments when handing CLI commands to a configured semantic Python runtime.
+- Discover the user-scoped Codex desktop CLI before an inaccessible WindowsApps alias during native session restoration.
+- Reuse generation-matched coverage watermarks for status and library listings, reducing large imported-library checks from minutes to seconds while retaining the full audit path.
+- Respect explicitly supplied empty environment mappings in cross-platform data-home discovery and align the runtime package version with the 0.10.2 release.
+
 ## 0.10.2 - 2026-07-31
 
 - Replace full-message deterministic Assets with one cleaned, atomic first-party claim per user event; strip injected environment/Goal/plugin context and keep Goal, tool, assistant, Core, Evidence, transcript, and Overview authority intact.

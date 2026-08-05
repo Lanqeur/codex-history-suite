@@ -215,6 +215,7 @@ def list_libraries(home: Path) -> dict[str, Any]:
         identity = _profile_identity(config)
         catalog_item = catalog.get("profiles", {}).get(name, {})
         database = active_database(config)
+        active = active_info(config)
         entries.append(
             {
                 "profile": name,
@@ -226,7 +227,7 @@ def list_libraries(home: Path) -> dict[str, Any]:
                 "origin_device_id": identity.get("origin_device_id", ""),
                 "origin_device_name": identity.get("origin_device_name", ""),
                 "source_profiles": catalog_item.get("source_profiles", []),
-                "active_build_id": (active_info(config) or {}).get("build_id"),
+                "active_build_id": (active or {}).get("build_id"),
                 "database": str(database) if database else None,
                 "queryable": bool(database),
                 "source_roots": [str(path) for path in config.source_roots],
@@ -235,7 +236,12 @@ def list_libraries(home: Path) -> dict[str, Any]:
                     for old, new in config.path_mappings
                 ],
                 "history_coverage": (
-                    knowledge_coverage(config, database, active=active_info(config))
+                    knowledge_coverage(
+                        config,
+                        database,
+                        active=active,
+                        prefer_active_manifest=True,
+                    )
                     if database
                     else None
                 ),
