@@ -16,6 +16,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from .freshness import (
+    evaluate_query_coverage,
+    freshness_notice,
+    query_result_status,
+)
+
 
 DEFAULT_DB = Path(
     os.environ.get(
@@ -56,6 +62,83 @@ QUERY_TOKEN_RE = re.compile(r'-?"[^"]+"|-?\S+')
 _QUERY_VECTOR_CACHE: dict[str, list[float]] = {}
 _SEMANTIC_COLLECTION_CACHE: dict[str, Any] = {}
 _SEMANTIC_WARNING_SHOWN = False
+
+
+def _current_freshness() -> dict[str, Any]:
+    try:
+        value = json.loads(os.environ.get("CODEX_HISTORY_FRESHNESS", "{}"))
+    except json.JSONDecodeError:
+        value = {}
+    if isinstance(value, dict) and value.get("current_time"):
+        return value
+    return {
+        "schema_version": "codex-history-freshness-v1",
+        "profile": "",
+        "status": "unknown",
+        "current_time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        "source_observed_through": None,
+        "latest_activity_at": None,
+        "knowledge_base_is_realtime": False,
+        "absence_inference_allowed": False,
+        "negative_inference_policy": "never_from_search_results_alone",
+    }
+
+
+def _coverage_decision(args: argparse.Namespace) -> dict[str, Any]:
+    return evaluate_query_coverage(
+        args.history_freshness,
+        since=getattr(args, "since", ""),
+        until=getattr(args, "until", ""),
+        recent=getattr(args, "recent", ""),
+        as_of=getattr(args, "as_of", ""),
+        temporal_intent=getattr(args, "temporal_intent", ""),
+    )
+
+
+def _query_envelope(
+    args: argparse.Namespace,
+    decision: dict[str, Any],
+    rows: list[dict[str, Any]],
+    *,
+    search_executed: bool,
+    rows_key: str = "results",
+) -> dict[str, Any]:
+    return {
+        "schema_version": "codex-history-query-envelope-v1",
+        "query": getattr(args, "query", ""),
+        "freshness": args.history_freshness,
+        "coverage": decision,
+        "result_status": query_result_status(
+            decision,
+            result_count=len(rows),
+            search_executed=search_executed,
+        ),
+        "search_executed": search_executed,
+        "result_count": len(rows),
+        "absence_inference_allowed": False,
+        "negative_inference_note": (
+            "Search results, including an empty result set, do not prove that "
+            "an event did not occur."
+        ),
+        rows_key: rows,
+    }
+
+
+def _print_coverage_decision(
+    decision: dict[str, Any], *, search_executed: bool
+) -> None:
+    relation = decision["coverage_relation"]
+    if relation == "outside" or not search_executed:
+        print(f"History search not executed: {decision['reason']}")
+    elif relation == "partial":
+        print(f"History coverage is partial: {decision['reason']}")
+    elif relation == "unknown":
+        print(f"History coverage is unknown: {decision['reason']}")
+    if relation in {"outside", "partial", "unknown"}:
+        print(
+            "Absence inference prohibited: an empty or partial history result "
+            "does not show that no activity occurred."
+        )
 
 
 def _environment_path_mappings() -> list[dict[str, str]]:
@@ -765,7 +848,10 @@ def search_records(
 
 def print_records(rows: list[dict[str, Any]], *, text_limit: int = 700) -> None:
     if not rows:
-        print("No matching history records.")
+        print(
+            "No matching history records. This does not prove that no activity "
+            "occurred."
+        )
         return
     for index, row in enumerate(rows, 1):
         asset = f":{row['asset_type']}" if row.get("asset_type") else ""
@@ -824,26 +910,40 @@ def retrieval_options(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def command_search(args: argparse.Namespace, connection: sqlite3.Connection) -> int:
-    tiers = args.tier or (ALL_TIERS if args.deep else HIGH_TIERS)
-    rows = search_records(
-        connection,
-        args.query,
-        limit=args.limit,
-        scopes=args.scope,
-        tiers=tiers,
-        asset_type=args.asset,
-        status_group=args.status,
-        **retrieval_options(args),
-    )
+    decision = _coverage_decision(args)
+    search_executed = bool(decision["search_permitted"])
+    rows: list[dict[str, Any]] = []
+    if search_executed:
+        tiers = args.tier or (ALL_TIERS if args.deep else HIGH_TIERS)
+        rows = search_records(
+            connection,
+            args.query,
+            limit=args.limit,
+            scopes=args.scope,
+            tiers=tiers,
+            asset_type=args.asset,
+            status_group=args.status,
+            **retrieval_options(args),
+        )
     if args.json:
-        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        value: Any = (
+            _query_envelope(args, decision, rows, search_executed=search_executed)
+            if args.envelope
+            else rows
+        )
+        print(json.dumps(value, ensure_ascii=False, indent=2))
     else:
-        print_records(rows, text_limit=args.text_limit)
+        _print_coverage_decision(decision, search_executed=search_executed)
+        if search_executed:
+            print_records(rows, text_limit=args.text_limit)
     return 0
 
 
 def command_asset(args: argparse.Namespace, connection: sqlite3.Connection) -> int:
-    if args.query:
+    decision = _coverage_decision(args)
+    search_executed = bool(decision["search_permitted"])
+    rows: list[dict[str, Any]] = []
+    if search_executed and args.query:
         rows = search_records(
             connection,
             args.query,
@@ -854,7 +954,7 @@ def command_asset(args: argparse.Namespace, connection: sqlite3.Connection) -> i
             status_group=args.status,
             **retrieval_options(args),
         )
-    else:
+    elif search_executed:
         filters = ["k.asset_type=?", RETRIEVAL_ELIGIBILITY_SQL]
         params: list[Any] = [args.asset_type]
         if not args.history:
@@ -875,24 +975,35 @@ def command_asset(args: argparse.Namespace, connection: sqlite3.Connection) -> i
             )
         ]
     if args.json:
-        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        value: Any = (
+            _query_envelope(args, decision, rows, search_executed=search_executed)
+            if args.envelope
+            else rows
+        )
+        print(json.dumps(value, ensure_ascii=False, indent=2))
     else:
-        print_records(rows, text_limit=args.text_limit)
+        _print_coverage_decision(decision, search_executed=search_executed)
+        if search_executed:
+            print_records(rows, text_limit=args.text_limit)
     return 0
 
 
 def command_context(args: argparse.Namespace, connection: sqlite3.Connection) -> int:
-    high = search_records(
-        connection,
-        args.query,
-        limit=args.limit,
-        scopes=args.scope,
-        tiers=HIGH_TIERS,
-        asset_type=args.asset,
-        **retrieval_options(args),
-    )
+    decision = _coverage_decision(args)
+    search_executed = bool(decision["search_permitted"])
+    high: list[dict[str, Any]] = []
+    if search_executed:
+        high = search_records(
+            connection,
+            args.query,
+            limit=args.limit,
+            scopes=args.scope,
+            tiers=HIGH_TIERS,
+            asset_type=args.asset,
+            **retrieval_options(args),
+        )
     deep: list[dict[str, Any]] = []
-    if args.deep_limit:
+    if search_executed and args.deep_limit:
         deep = search_records(
             connection,
             args.query,
@@ -910,7 +1021,21 @@ def command_context(args: argparse.Namespace, connection: sqlite3.Connection) ->
             rows.append(row)
 
     if args.json:
-        print(json.dumps({"query": args.query, "records": rows}, ensure_ascii=False, indent=2))
+        value: Any = (
+            _query_envelope(
+                args,
+                decision,
+                rows,
+                search_executed=search_executed,
+                rows_key="records",
+            )
+            if args.envelope
+            else {"query": args.query, "records": rows}
+        )
+        print(json.dumps(value, ensure_ascii=False, indent=2))
+        return 0
+    _print_coverage_decision(decision, search_executed=search_executed)
+    if not search_executed:
         return 0
     print("# Codex History Context")
     print(f"Query: {args.query}")
@@ -1334,15 +1459,28 @@ def command_claims(args: argparse.Namespace, connection: sqlite3.Connection) -> 
 
 
 def command_compare(args: argparse.Namespace, connection: sqlite3.Connection) -> int:
-    tiers = ALL_TIERS if args.deep else HIGH_TIERS
-    left = search_records(
-        connection, args.query, limit=args.limit, scopes=(args.left,), tiers=tiers,
-        **retrieval_options(args),
-    )
-    right = search_records(
-        connection, args.query, limit=args.limit, scopes=(args.right,), tiers=tiers,
-        **retrieval_options(args),
-    )
+    decision = _coverage_decision(args)
+    search_executed = bool(decision["search_permitted"])
+    left: list[dict[str, Any]] = []
+    right: list[dict[str, Any]] = []
+    if search_executed:
+        tiers = ALL_TIERS if args.deep else HIGH_TIERS
+        left = search_records(
+            connection,
+            args.query,
+            limit=args.limit,
+            scopes=(args.left,),
+            tiers=tiers,
+            **retrieval_options(args),
+        )
+        right = search_records(
+            connection,
+            args.query,
+            limit=args.limit,
+            scopes=(args.right,),
+            tiers=tiers,
+            **retrieval_options(args),
+        )
     left_text = {row["text"] for row in left}
     right_text = {row["text"] for row in right}
     result = {
@@ -1354,7 +1492,21 @@ def command_compare(args: argparse.Namespace, connection: sqlite3.Connection) ->
         "right": right,
     }
     if args.json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        value: Any = result
+        if args.envelope:
+            value = _query_envelope(
+                args,
+                decision,
+                [*left, *right],
+                search_executed=search_executed,
+                rows_key="records",
+            )
+            value.pop("records")
+            value["comparison"] = result
+        print(json.dumps(value, ensure_ascii=False, indent=2))
+        return 0
+    _print_coverage_decision(decision, search_executed=search_executed)
+    if not search_executed:
         return 0
     print(f"# Scope comparison: {args.left} vs {args.right}")
     print(f"Query: {args.query}")
@@ -1628,8 +1780,16 @@ def command_stats(args: argparse.Namespace, connection: sqlite3.Connection) -> i
     return 0
 
 
-def add_output_options(parser: argparse.ArgumentParser) -> None:
+def add_output_options(
+    parser: argparse.ArgumentParser, *, coverage_envelope: bool = False
+) -> None:
     parser.add_argument("--json", action="store_true", help="emit structured JSON")
+    if coverage_envelope:
+        parser.add_argument(
+            "--envelope",
+            action="store_true",
+            help="wrap JSON results with freshness, coverage, and inference metadata",
+        )
     parser.add_argument("--text-limit", type=int, default=700)
 
 
@@ -1660,6 +1820,15 @@ def add_retrieval_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--until", default="", help="inclusive ISO date/time upper bound")
     parser.add_argument(
         "--recent", default="", help="relative lower bound such as 12h, 30d, 8w, 6m, 1y",
+    )
+    parser.add_argument(
+        "--temporal-intent",
+        choices=("current", "historical"),
+        default="",
+        help=(
+            "declare whether an unbounded natural-language question asks about "
+            "current reality or historical evidence"
+        ),
     )
     parser.add_argument(
         "--time-field", choices=("occurred", "asserted", "indexed"),
@@ -1702,7 +1871,7 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--deep", action="store_true")
     search.add_argument("--limit", type=int, default=10)
     add_retrieval_options(search)
-    add_output_options(search)
+    add_output_options(search, coverage_envelope=True)
     search.set_defaults(handler=command_search)
 
     asset = subparsers.add_parser("asset", help="list or search one durable asset")
@@ -1712,7 +1881,7 @@ def build_parser() -> argparse.ArgumentParser:
     asset.add_argument("--status", default="")
     asset.add_argument("--limit", type=int, default=20)
     add_retrieval_options(asset)
-    add_output_options(asset)
+    add_output_options(asset, coverage_envelope=True)
     asset.set_defaults(handler=command_asset)
 
     unresolved = subparsers.add_parser("unresolved", help="query unresolved assets")
@@ -1721,7 +1890,7 @@ def build_parser() -> argparse.ArgumentParser:
     unresolved.add_argument("--status", default="")
     unresolved.add_argument("--limit", type=int, default=20)
     add_retrieval_options(unresolved)
-    add_output_options(unresolved)
+    add_output_options(unresolved, coverage_envelope=True)
     unresolved.set_defaults(handler=command_asset, asset_type="unresolved")
 
     context = subparsers.add_parser("context", help="build a progressive context packet")
@@ -1731,7 +1900,7 @@ def build_parser() -> argparse.ArgumentParser:
     context.add_argument("--limit", type=int, default=12)
     context.add_argument("--deep-limit", type=int, default=6)
     add_retrieval_options(context)
-    add_output_options(context)
+    add_output_options(context, coverage_envelope=True)
     context.set_defaults(handler=command_context)
 
     trace = subparsers.add_parser("trace", help="trace a fact or evidence ID to raw evidence")
@@ -1757,7 +1926,7 @@ def build_parser() -> argparse.ArgumentParser:
     compare.add_argument("--deep", action="store_true")
     compare.add_argument("--limit", type=int, default=8)
     add_retrieval_options(compare)
-    add_output_options(compare)
+    add_output_options(compare, coverage_envelope=True)
     compare.set_defaults(handler=command_compare)
 
     artifacts = subparsers.add_parser("artifacts", help="search CAS files and ledger refs")
@@ -1908,6 +2077,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    args.history_freshness = _current_freshness()
+    if not args.json:
+        print(freshness_notice(args.history_freshness))
     connection = connect(args.db)
     try:
         return args.handler(args, connection)

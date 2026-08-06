@@ -7,9 +7,20 @@ description: Retrieve, compare, trace, and export the user's local Codex convers
 
 Use progressive disclosure over the active local SQLite/Chroma knowledge base. Resolve `../../scripts/codex_history.py` relative to this Skill directory and run it with Python 3.11 or newer. The CLI locates the active database from the shared cross-platform profile; do not hardcode database, virtualenv, archive, or Chroma paths.
 
+## Freshness Gate
+
+Before the first retrieval for each user request, run `freshness --json`. Read `current_time`, `source_observed_through`, and `latest_activity_at`; never assume the library is real-time.
+
+- For a present-state question, pass `--temporal-intent current --envelope --json`. If the result is `not_observable` or `unknown_watermark`, do not retry without the guard. Use current files, Git, issue trackers, runtimes, deployments, or other live sources; use History only in a separate, explicitly historical query.
+- For a relative or absolute time window, pass `--recent`, `--since/--until`, or `--as-of` with `--envelope --json`. A `partially_observable` result supports only the returned covered interval. State the uncovered interval before using the records.
+- For an explicitly historical or knowledge-base-relative question, pass `--temporal-intent historical --envelope --json`.
+- Treat `absence_inference_allowed=false` as binding. `not_observable`, `unknown_watermark`, and `partially_observable` never support claims of inactivity, nonexistence, resolution, or unchanged state. `not_found` means only that this retrieval found no matching indexed record; it does not prove that the event did not occur.
+
+Never change "not found in the searchable history" into "did not happen." A bounded negative claim requires a fully covered canonical interval, an explicit scope, and exhaustive canonical-event inspection rather than FTS or embedding retrieval.
+
 ## Retrieval Workflow
 
-1. Start with `context` or `search` using two to five distinctive terms. Prefer project names, feature names, error text, paths, and domain vocabulary.
+1. Complete the Freshness Gate, then start with `context` or `search` using two to five distinctive terms. Prefer project names, feature names, error text, paths, and domain vocabulary.
 2. Stay in high tiers initially. Add `--deep` only when implementation details or tool traces matter.
 3. Use `--all`, quoted phrases, `-term`, `--exclude`, `--scope`, `--asset`, and `--status` to reduce noise.
 4. Use `--time-match contained` for work fully within a window, `overlaps` for cross-period research, and `--as-of` for historical validity.
@@ -21,10 +32,12 @@ Use progressive disclosure over the active local SQLite/Chroma knowledge base. R
 ## Commands
 
 ```bash
-python3 ../../scripts/codex_history.py search '章节写手 SSE 正文流' --limit 10
-python3 ../../scripts/codex_history.py context '会话恢复 transcript 图片 OOM' --all --deep-limit 6
-python3 ../../scripts/codex_history.py search 'WSL 会话' --until 2026-06-30 --time-match contained
-python3 ../../scripts/codex_history.py search '部署 -支付' --recent 30d
+python3 ../../scripts/codex_history.py freshness --json
+python3 ../../scripts/codex_history.py search '章节写手 SSE 正文流' --temporal-intent historical --limit 10 --envelope --json
+python3 ../../scripts/codex_history.py context '会话恢复 transcript 图片 OOM' --temporal-intent historical --all --deep-limit 6 --envelope --json
+python3 ../../scripts/codex_history.py search 'WSL 会话' --until 2026-06-30 --time-match contained --envelope --json
+python3 ../../scripts/codex_history.py search '部署 -支付' --recent 30d --envelope --json
+python3 ../../scripts/codex_history.py search '当前发布状态' --temporal-intent current --envelope --json
 python3 ../../scripts/codex_history.py claims SCOPE_OR_OVERVIEW_ID
 python3 ../../scripts/codex_history.py trace RECORD_OR_EVIDENCE_ID
 python3 ../../scripts/codex_history.py artifacts test_agent_workflow_contracts.py
@@ -44,7 +57,7 @@ For cross-device questions, start with the read-only federated command. Omit `--
 
 ```bash
 python3 ../../scripts/codex_history.py library list --json
-python3 ../../scripts/codex_history.py library search '发布 决策' --from laptop-default --from desktop-default --deep --json
+python3 ../../scripts/codex_history.py library search '发布 决策' --from laptop-default --from desktop-default --temporal-intent historical --deep --json
 ```
 
 Treat each `library_matches` item as an independent provenance link. `duplicate_count` means the same normalized knowledge content and status was found in multiple libraries; it does not prove that two broader scopes or projects are identical. Importing, merging, or synchronizing belongs to `$build-codex-history`, not this read-only Skill.
@@ -52,6 +65,8 @@ Treat each `library_matches` item as an independent provenance link. `duplicate_
 ## Evidence Discipline
 
 Similarity is retrieval, not truth. Distinguish `verified`, `executed`, `reported_outcome`, `planned`, `failed`, `blocked`, `uncertain`, and `mixed`. An assistant message can document a claim without independently verifying it. Prefer exact tool output and Evidence occurrences for high-impact conclusions.
+
+An empty retrieval result is not negative evidence. Say "no matching record was retrieved within the stated coverage" rather than "it did not happen." Even `covered` describes the source-observation boundary, not perfect search recall or complete knowledge of work performed outside Codex.
 
 SQLite controls scope, status, time, versions, claims, relations, and provenance. Chroma only contributes candidates. Even a verified historical row can be stale relative to the live repository, issue tracker, runtime, or deployment; inspect current state for present-tense assertions.
 

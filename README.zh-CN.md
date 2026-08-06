@@ -175,6 +175,18 @@ python3 scripts/codex_history.py library search '发布 决策' --deep --json
 
 每个新 bundle 还会记录 `history_coverage`：实际覆盖的最早/最晚会话活动时间、来源扫描与 snapshot 水位、构建完成时间、thread/source/event 数量、逻辑摘要和稳定的知识版本 ID。`latest_activity_at` 表示“库内真实出现的最晚时间”，`source_scan_started_at` 表示“何时观察了本地来源”；任何一个字段都不能单独证明时间区间内绝无漏会话。可随时通过 `coverage --json`、`status --json` 或 `library list --json` 检查同一水位。
 
+在询问当前或最近工作之前，先检查轻量 freshness 协议，并使用带覆盖裁决的查询 envelope：
+
+```bash
+python3 scripts/codex_history.py --profile default freshness --json
+python3 scripts/codex_history.py --profile default search '当前发布状态' \
+  --temporal-intent current --envelope --json
+python3 scripts/codex_history.py --profile default search '最近部署工作' \
+  --recent 30d --envelope --json
+```
+
+Envelope 会返回 `covered`、`partial`、`outside`、`unknown` 或 `unspecified`，同时给出已覆盖区间、缺口区间、搜索是否真正执行以及 `absence_inference_allowed=false`。`outside` 和 `unknown` 会在 FTS/embedding 检索之前停止；`partial` 只检索水位以内的历史权威数据并明确暴露缺口。空结果只表示“没有检索到匹配的索引记录”，绝不能证明没有发生相关工作。只读 Skill 会在检索前执行 freshness gate；知识库过期时，当前状态问题必须转向实时文件、Git、issue tracker、运行环境或部署状态。
+
 联合检索会同时查询多个独立的 SQLite/Chroma 权威库，按知识内容折叠完全重复项，并保留所有命中的 profile 和 Record ID。它不重建知识库，可以导入后立刻使用。合并则是另一件事：系统按稳定 thread ID 重建 transcript，依次采用完全相同、最长前缀或确定性事件并集策略，将结果写入新的生成 profile，两个来源库都不会被修改：
 
 ```bash

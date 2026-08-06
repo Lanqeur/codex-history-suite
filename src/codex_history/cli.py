@@ -21,6 +21,7 @@ from .config import (
     write_initial_config,
 )
 from .coverage import knowledge_coverage
+from .freshness import history_freshness
 from .pipeline import (
     active_database,
     active_info,
@@ -128,6 +129,12 @@ def _management_parser() -> argparse.ArgumentParser:
         "coverage", help="show represented history time range and source observation watermark"
     )
     coverage.add_argument("--json", action="store_true")
+
+    freshness = subparsers.add_parser(
+        "freshness",
+        help="show current time and the active library's conservative observation cutoff",
+    )
+    freshness.add_argument("--json", action="store_true")
 
     audit = subparsers.add_parser("audit", help="audit integrity or full/incremental equivalence")
     audit.add_argument("--equivalence", action="store_true")
@@ -285,8 +292,14 @@ def _management_parser() -> argparse.ArgumentParser:
     library_search.set_defaults(query_mode="any")
     library_search.add_argument("--since", default="")
     library_search.add_argument("--until", default="")
+    library_search.add_argument("--recent", default="")
     library_search.add_argument("--time-match", choices=("overlaps", "contained"), default="overlaps")
     library_search.add_argument("--as-of", default="")
+    library_search.add_argument(
+        "--temporal-intent",
+        choices=("current", "historical"),
+        default="",
+    )
     library_search.add_argument("--json", action="store_true")
 
     library_merge = library_commands.add_parser(
@@ -555,6 +568,10 @@ def _query_main(
         [str(config.cas_dir), *(str(path) for path in external_artifact_roots(config))],
         ensure_ascii=False,
     )
+    os.environ["CODEX_HISTORY_FRESHNESS"] = json.dumps(
+        history_freshness(config, active=active_info(config)),
+        ensure_ascii=False,
+    )
     from . import query
 
     query.PATH_MAPPINGS = [
@@ -779,16 +796,29 @@ def main(argv: list[str] | None = None) -> int:
                 query_mode=args.query_mode,
                 since=args.since,
                 until=args.until,
+                recent=args.recent,
                 time_match=args.time_match,
                 as_of=args.as_of,
+                temporal_intent=args.temporal_intent,
             )
             if args.json:
                 _print(value, as_json=True)
             else:
                 print(
-                    f"Searched {value['profile_count']} libraries; "
+                    f"Checked {value['profile_count']} libraries; search ran for "
+                    f"{len(value['search_executed_profiles'])}; "
                     f"{value['duplicates_collapsed']} duplicate matches collapsed."
                 )
+                for item in value["profile_coverage"]:
+                    freshness = item["freshness"]
+                    coverage = item["coverage"]
+                    print(
+                        f"Freshness {item['profile']}: current="
+                        f"{freshness['current_time']}; observed_through="
+                        f"{freshness['source_observed_through'] or 'unknown'}; "
+                        f"relation={coverage['coverage_relation']}; "
+                        f"search_executed={item['search_executed']}"
+                    )
                 for index, row in enumerate(value["results"], 1):
                     profiles = ", ".join(
                         sorted({item["profile"] for item in row["library_matches"]})
@@ -796,6 +826,11 @@ def main(argv: list[str] | None = None) -> int:
                     print(
                         f"{index}. [{row['tier']} | {row['status_group']}] "
                         f"{row['text']}\n   Libraries: {profiles}"
+                    )
+                if not value["results"]:
+                    print(
+                        "No matching history records. This does not prove that "
+                        "no activity occurred."
                     )
             return 0
         if args.library_command == "merge":
@@ -825,6 +860,12 @@ def main(argv: list[str] | None = None) -> int:
         raise AssertionError(args.library_command)
 
     config = load_config(home, args.profile)
+    if args.command == "freshness":
+        _print(
+            history_freshness(config, active=active_info(config)),
+            as_json=args.json,
+        )
+        return 0
     _maybe_reexec_runtime(config, argv)
     ensure_profile_dirs(config)
     if args.command == "discover":

@@ -117,8 +117,29 @@ def test_device_bundle_import_federated_search_merge_and_convergence(
         retrieval="lexical",
     )
     assert search["profile_count"] == 2
+    assert search["search_executed_profiles"] == [
+        imported_a["profile"],
+        imported_b["profile"],
+    ]
+    assert search["absence_inference_allowed"] is False
     assert search["duplicates_collapsed"] > 0
     assert any(row["duplicate_count"] == 2 for row in search["results"])
+
+    current = federated_search(
+        hub,
+        "shared-contract",
+        profiles=[imported_a["profile"], imported_b["profile"]],
+        deep=True,
+        retrieval="lexical",
+        temporal_intent="current",
+    )
+    assert current["result_status"] == "not_observable"
+    assert current["search_executed_profiles"] == []
+    assert current["results"] == []
+    assert all(
+        item["coverage"]["coverage_relation"] == "outside"
+        for item in current["profile_coverage"]
+    )
 
     merged = merge_libraries(
         hub,

@@ -193,6 +193,27 @@ Artifact export is explicit. `--artifacts none` creates a smaller query-only bun
 
 Every new bundle also records `history_coverage`: the earliest and latest represented conversation activity, source scan and snapshot watermarks, build completion, thread/source/event counts, logical digest, and a stable knowledge-version ID. `latest_activity_at` means “the latest timestamp actually represented,” while `source_scan_started_at` means “when local sources were observed”; neither field alone proves that every possible transcript in the interval exists. Inspect the same watermark at any time with `coverage --json` or in `status --json` and `library list --json`.
 
+Before asking History about current or recent work, inspect the lightweight
+freshness contract and use a coverage-aware query envelope:
+
+```bash
+python3 scripts/codex_history.py --profile default freshness --json
+python3 scripts/codex_history.py --profile default search 'current release status' \
+  --temporal-intent current --envelope --json
+python3 scripts/codex_history.py --profile default search 'recent deployment work' \
+  --recent 30d --envelope --json
+```
+
+The envelope reports `covered`, `partial`, `outside`, `unknown`, or
+`unspecified`, the covered and uncovered intervals, whether search actually
+ran, and `absence_inference_allowed=false`. An `outside` or `unknown` request
+is stopped before FTS or embedding retrieval. A partial request searches only
+the historical authority and exposes the missing interval. Empty search
+results mean only “no matching indexed record was retrieved”; they never prove
+that no work occurred. The read-only Skill applies this freshness gate before
+retrieval and directs present-state questions to live files, Git, issue
+trackers, runtimes, or deployments when History is stale.
+
 Federated search queries independent SQLite/Chroma authorities and collapses exact knowledge duplicates while retaining every matching profile and Record ID. It is immediately useful and does not rebuild anything. A merge is different: it reconstructs transcript snapshots by stable thread ID, chooses exact or longest-prefix variants, performs a deterministic event union for divergent copies, and writes a new generated profile without changing either source:
 
 ```bash

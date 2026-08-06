@@ -1,6 +1,6 @@
 {
   "name": "codex-history-suite",
-  "version": "0.10.2+codex.20260805080224",
+  "version": "0.10.3+codex.20260806105553",
   "description": "Build, move, search, trace, export, and natively restore portable evidence-first Codex history.",
   "author": {
     "name": "Lanqeur",

@@ -208,6 +208,18 @@ python3 scripts/codex_history.py --profile default library export D:\CodexHistor
 
 导出结果中的 `history_coverage.latest_activity_at` 是实际知识内容截止水位，`source_scan_started_at` 是扫描本地来源的时点，`knowledge_version_id` 与 `logical_digest` 用来识别具体版本。迁移后先检查这些字段，不要仅根据 ZIP 文件创建时间判断内容新旧。
 
+日常检索当前或最近工作时，先运行 freshness gate，并让查询返回覆盖裁决：
+
+```bash
+python3 scripts/codex_history.py --profile default freshness --json
+python3 scripts/codex_history.py --profile default search '当前项目状态' \
+  --temporal-intent current --envelope --json
+python3 scripts/codex_history.py --profile default search '最近30天部署工作' \
+  --recent 30d --envelope --json
+```
+
+`outside` 或 `unknown` 会在实际检索前停止，`partial` 会明确给出缺失区间。任何结果都返回 `absence_inference_allowed=false`：零命中只能表述为“未检索到匹配记录”，不能推断“没有发生相关工作”。
+
 在另一台设备导入后，系统会自动命名并做完整 SHA-256 校验：
 
 ```bash

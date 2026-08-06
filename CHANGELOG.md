@@ -1,11 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.10.3 - 2026-08-06
 
+- Add a zero-model `freshness` contract that exposes runtime time, conservative source-observation cutoff, latest represented activity, version identity, and non-realtime/negative-inference policy.
+- Add coverage-aware query envelopes and explicit current/historical intent. Suppress `outside` or unknown time-sensitive searches before FTS/embedding work, expose partial covered/uncovered intervals, and never present empty retrieval as evidence of inactivity.
+- Apply independent freshness decisions to federated libraries and teach the read-only Skill to run a mandatory freshness gate before retrieval or present-tense claims.
 - Preserve Windows stdio and multi-word arguments when handing CLI commands to a configured semantic Python runtime.
 - Discover the user-scoped Codex desktop CLI before an inaccessible WindowsApps alias during native session restoration.
 - Reuse generation-matched coverage watermarks for status and library listings, reducing large imported-library checks from minutes to seconds while retaining the full audit path.
-- Respect explicitly supplied empty environment mappings in cross-platform data-home discovery and align the runtime package version with the 0.10.2 release.
+- Respect explicitly supplied empty environment mappings in cross-platform data-home discovery and align runtime package versions.
 
 ## 0.10.2 - 2026-07-31
 

@@ -12,6 +12,7 @@ import tempfile
 import uuid
 import zipfile
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Iterable, Mapping
 
@@ -41,6 +42,7 @@ from .config import (
     profile_names,
 )
 from .coverage import knowledge_coverage, source_inventory
+from .freshness import evaluate_query_coverage, history_freshness
 from .pipeline import (
     active_database,
     active_info,
@@ -2902,15 +2904,20 @@ def federated_search(
     query_mode: str = "any",
     since: str = "",
     until: str = "",
+    recent: str = "",
     time_match: str = "overlaps",
     as_of: str = "",
+    temporal_intent: str = "",
 ) -> dict[str, Any]:
     from . import query as query_module
 
     selected = list(dict.fromkeys(profiles)) or profile_names(home)
     grouped: dict[str, dict[str, Any]] = {}
     searched: list[str] = []
+    executed: list[str] = []
+    profile_coverage: list[dict[str, Any]] = []
     warnings: list[str] = []
+    query_now = datetime.now(timezone.utc)
     for profile_name in selected:
         config = load_config(home, profile_name)
         database = active_database(config)
@@ -2918,6 +2925,35 @@ def federated_search(
             warnings.append(f"{profile_name}: no active build")
             continue
         searched.append(profile_name)
+        freshness = history_freshness(
+            config,
+            active=active_info(config),
+            now=query_now,
+        )
+        coverage_decision = evaluate_query_coverage(
+            freshness,
+            since=since,
+            until=until,
+            recent=recent,
+            as_of=as_of,
+            temporal_intent=temporal_intent,
+        )
+        search_permitted = bool(coverage_decision["search_permitted"])
+        profile_coverage.append(
+            {
+                "profile": profile_name,
+                "freshness": freshness,
+                "coverage": coverage_decision,
+                "search_executed": search_permitted,
+            }
+        )
+        if not search_permitted:
+            warnings.append(
+                f"{profile_name}: history search not executed; "
+                f"{coverage_decision['reason']}"
+            )
+            continue
+        executed.append(profile_name)
         previous_chroma = query_module.DEFAULT_CHROMA
         previous_model = query_module.SEMANTIC_MODEL
         previous_dimensions = query_module.SEMANTIC_DIMENSIONS
@@ -2965,6 +3001,7 @@ def federated_search(
                     query_mode=query_mode,
                     since=since,
                     until=until,
+                    recent=recent,
                     time_match=time_match,
                     as_of=as_of,
                 )
@@ -3019,11 +3056,30 @@ def federated_search(
             str(row.get("record_id", "")),
         ),
     )[:limit]
+    partial = any(
+        item["coverage"]["coverage_relation"] == "partial"
+        for item in profile_coverage
+        if item["search_executed"]
+    )
+    if searched and not executed:
+        result_status = "not_observable"
+    elif partial:
+        result_status = "partially_observable"
+    else:
+        result_status = "ok" if results else "not_found"
     return {
-        "schema_version": "codex-history-federated-search-v1",
+        "schema_version": "codex-history-federated-search-v2",
         "query": query_text,
         "profiles": searched,
         "profile_count": len(searched),
+        "search_executed_profiles": executed,
+        "profile_coverage": profile_coverage,
+        "result_status": result_status,
+        "absence_inference_allowed": False,
+        "negative_inference_note": (
+            "Search results, including an empty result set, do not prove that "
+            "an event did not occur."
+        ),
         "result_count": len(results),
         "duplicates_collapsed": sum(int(row["duplicate_count"]) - 1 for row in results),
         "results": results,

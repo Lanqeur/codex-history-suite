@@ -58,6 +58,15 @@ through the Markdown renderer.
 
 `overlaps` includes records crossing a window. `contained` requires the full occurrence interval inside it. `--as-of` selects the version valid at the requested time.
 
+`freshness --json` compares runtime `current_time` with the conservative
+`source_observed_through` watermark derived from `source_scan_started_at`.
+`latest_activity_at` is the newest represented event, not the observation
+cutoff. Coverage-aware retrieval returns `covered`, `partial`, `outside`,
+`unknown`, or `unspecified`. `outside` and `unknown` suppress the search;
+`partial` returns only historical records through the watermark. Every query
+envelope sets `absence_inference_allowed=false`: an empty FTS or embedding
+result is not evidence that an event did not occur.
+
 ## Truth State
 
 `verified` requires direct test or tool evidence. `executed` means an action happened without proving the intended outcome. `reported_outcome` is an assistant report. `planned`, `failed`, `blocked`, `uncertain`, and `mixed` preserve weaker or conflicting states.
