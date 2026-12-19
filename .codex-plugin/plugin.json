@@ -1,7 +1,7 @@
 {
   "name": "codex-history-suite",
-  "version": "0.10.3+codex.20260806105553",
-  "description": "Build, move, search, trace, export, and natively restore portable evidence-first Codex history.",
+  "version": "0.11.0",
+  "description": "Explicit offline lookup and verification of archived Codex transcripts.",
   "author": {
     "name": "Lanqeur",
     "url": "https://github.com/Lanqeur"
@@ -18,12 +18,12 @@
   ],
   "skills": "./skills/",
   "interface": {
-    "displayName": "Codex History Suite",
-    "shortDescription": "Portable, evidence-first memory for Codex history.",
-    "longDescription": "Codex History Suite provides a resource-guarded cross-platform builder, streaming multi-device deltas with precomputed knowledge and semantic state, progressive retrieval, a portable offline evidence viewer, and native session restoration over local Codex transcripts, claims, tool traces, and artifact CAS.",
+    "displayName": "Codex History Archive",
+    "shortDescription": "Inspect archived conversations on request.",
+    "longDescription": "Search sealed archives, trace claims to original evidence, preview attachments or explicitly restore a separate session.",
     "developerName": "Lanqeur",
     "category": "Productivity",
     "capabilities": [],
-    "defaultPrompt": "Build or query my local Codex history knowledge base, trace or export original evidence, or restore an old thread as a native Codex session."
+    "defaultPrompt": "Use $codex-history to inspect a sealed archive."
   }
 }

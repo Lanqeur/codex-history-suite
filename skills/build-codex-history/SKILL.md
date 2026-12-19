@@ -1,9 +1,14 @@
 ---
 name: build-codex-history
-description: Initialize, discover, cost-plan, build, incrementally update, audit, repair, migrate, export, import, deduplicate, merge, or synchronize local Codex History knowledge bases. Use when the user wants to create, maintain, move, or combine evidence-first databases from Codex CLI, IDE, or desktop transcripts on Windows, WSL, macOS, or Linux. This skill performs stateful operations and model calls only after a dry-run and an explicit cost limit.
+description: Explicit archive indexing and legacy library administration.
 ---
 
 # Build Codex History
+
+Only act on explicit invocation. Resolve ../../scripts/codex_history.py from here.
+For a sealed archive, only run `archive index PATH` after the user asks for
+a local index. It needs Python 3.11+ with zstandard. Never run live build, update
+or sync against a sealed archive. The rest applies only to legacy profiles.
 
 Use the plugin's shared CLI as the only orchestration engine. Do not recreate the pipeline as ad hoc shell steps and never modify source transcripts.
 

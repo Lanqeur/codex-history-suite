@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+- Present Codex History Archive as an explicit-only plugin. Keep the installation ID and classic profile commands.
+- Add an optional `archive` dependency group and a disposable SQLite FTS5 index for existing sealed archives. No background sync, model calls or live-profile fallback in archive mode.
+- Trace claims to source lines, preview compressed attachments, export normalized transcripts and review bounded conversations offline. Native restore defaults to a dry run.
+- Separate the bilingual archive quick start from the classic profile guides.
+
 ## 0.10.3 - 2026-08-06
 
 - Add a zero-model `freshness` contract that exposes runtime time, conservative source-observation cutoff, latest represented activity, version identity, and non-realtime/negative-inference policy.

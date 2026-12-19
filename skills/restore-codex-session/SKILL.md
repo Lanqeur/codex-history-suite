@@ -1,9 +1,15 @@
 ---
 name: restore-codex-session
-description: Restore one original historical Codex thread from a Codex History Suite profile as a new native Codex session that can be resumed on the current device. Use when the user wants to reopen, import, recover, fork, or continue an exact old conversation from a local or transferred knowledge base instead of starting from a summary. This Skill creates a new session but never modifies the source knowledge base or an existing target thread.
+description: Explicitly restore one selected historical session as a new native fork.
 ---
 
 # Restore Codex Session
+
+Only act on explicit invocation. Resolve ../../scripts/codex_history.py from here.
+For a sealed archive, use `archive list` to identify the exact numeric version.
+Run `archive restore NUMBER --cwd PATH` first and report the plan. Only after
+explicit confirmation repeat it with --apply. Never replace an existing thread.
+If the archive is unavailable, stop. The rest applies only to legacy profiles.
 
 Restore a canonical transcript snapshot through the target Codex app-server as an independent native fork. Resolve `../../scripts/codex_history.py` relative to this Skill directory and run it with Python 3.11 or newer. The operation makes no model or embedding calls.
 

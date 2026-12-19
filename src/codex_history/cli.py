@@ -627,6 +627,13 @@ def _global_values(argv: list[str]) -> tuple[Path | None, str | None, list[str]]
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["archive"]:
+        try:
+            from . import archive
+            return archive.main(argv[1:])
+        except (OSError, ValueError, RuntimeError, ImportError, sqlite3.Error) as exc:
+            print(f"Archive: {exc}", file=sys.stderr)
+            return 1
     home_arg, profile_arg, remaining = _global_values(argv)
     if _first_command(remaining) in QUERY_COMMANDS:
         return _query_main(remaining, home_arg, profile_arg, argv)

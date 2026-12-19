@@ -1,4 +1,6 @@
-# Codex History Suite 中文快速入门
+# 传统设备库快速入门
+
+已有封存精简包请使用[归档模式](README.zh-CN.md)，无需执行以下建库流程。本文只适用于显式选择的传统设备库，可能涉及模型费用。
 
 Codex History Suite 会把你自己电脑上的 Codex 历史会话整理成可检索、可追溯、可增量更新的本地知识库。插件只提供建库工具，不包含作者的会话、知识库、图片、文件或 API Key。
 
@@ -88,12 +90,12 @@ max-cost-cny 设为我已确认的保守费用上限。完成后检查所有状�
 示例：
 
 ```text
-请使用 $codex-history 查找我以前关于支付回调重试的决定、失败记录和验证证据。
+请使用 $codex-history 在传统设备库中查找我以前关于支付回调重试的决定、失败记录和验证证据。
 先看 overview，需要时再下钻到原始工具输出。
 ```
 
 ```text
-请使用 $codex-history 查找最近 30 天仍未完成的任务，并区分 planned、blocked 和 failed。
+请使用 $codex-history 在传统设备库中查找最近 30 天仍未完成的任务，并区分 planned、blocked 和 failed。
 ```
 
 `codex-history` 是只读 Skill，不会修改 transcript 或知识库。

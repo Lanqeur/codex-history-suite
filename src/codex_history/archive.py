@@ -1,0 +1,365 @@
+"""Explicit commands for a sealed archive. Never fall back to the live profile."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from contextlib import closing
+from pathlib import Path
+
+from . import archive_index as idx
+from .archive_replay import export_jsonl, preview, replay, staged
+from .config import default_data_home
+from .conversation import (
+    _parse_timestamp,
+    build_conversation_export,
+    parse_turn_range,
+    write_conversation_export,
+)
+from .session_restore import restore_native_thread
+from .util import utc_now
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="codex-history archive")
+    p.add_argument(
+        "--index",
+        type=Path,
+        default=Path(
+            os.environ.get(
+                "CODEX_HISTORY_ARCHIVE_INDEX", default_data_home() / "archive.sqlite3"
+            )
+        ),
+    )
+    sub = p.add_subparsers(dest="action", required=True)
+    sub.add_parser("index").add_argument("root", type=Path)
+    sub.add_parser("stats")
+    sub.add_parser("verify")
+    for cmd in (
+        "search",
+        "list",
+        "trace",
+        "claims",
+        "files",
+        "documents",
+        "lines",
+        "conversation",
+        "export",
+        "restore",
+        "preview",
+    ):
+        s = sub.add_parser(cmd)
+        if cmd in ("search", "list", "trace", "claims", "files", "lines", "documents"):
+            s.add_argument("--limit", type=int, default=8 if cmd == "search" else 20)
+        if cmd in ("search", "list", "trace", "claims", "files"):
+            s.add_argument("--profile", default="")
+        if cmd in ("search", "list", "files", "documents"):
+            s.add_argument("query", nargs="?", default="")
+        if cmd in ("search", "conversation"):
+            s.add_argument("--since", default="")
+            s.add_argument("--until", default="")
+        if cmd in ("search", "list"):
+            s.add_argument("--scope", default="")
+        if cmd in ("conversation", "export", "preview"):
+            s.add_argument("-o", "--output", type=Path, required=True)
+        if cmd in ("trace", "claims", "preview"):
+            s.add_argument("key")
+        if cmd in ("lines", "export", "restore"):
+            s.add_argument("session", type=int)
+        if cmd == "lines":
+            s.add_argument("span")
+            s.add_argument("--raw", action="store_true")
+        if cmd == "search":
+            s.add_argument("--deep", action="store_true")
+            s.add_argument("--tier", default="")
+        if cmd == "files":
+            s.add_argument("--session", type=int)
+        if cmd == "conversation":
+            s.add_argument("sessions", type=int, nargs="+")
+            s.add_argument("--turn-range", default="")
+            s.add_argument("--include-raw", action="store_true")
+            s.add_argument("--no-tools", action="store_true")
+            s.add_argument("--no-images", action="store_true")
+        if cmd == "restore":
+            s.add_argument("--codex-home", type=Path)
+            s.add_argument("--codex-bin", type=Path)
+            s.add_argument("--cwd", type=Path)
+            s.add_argument("--title", default="")
+            s.add_argument("--apply", action="store_true")
+            s.add_argument("--no-images", action="store_true")
+    return p
+
+
+def resolve(db, sid):
+    row = db.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
+    if not row:
+        raise ValueError("Unknown archive session number")
+    return row
+
+
+def links(db, a):
+    key, p, limit = a.key, a.profile, a.limit
+    if a.action == "claims":
+        matches = db.execute(
+            "SELECT * FROM claims WHERE (overview=? OR scope=? OR id=?) AND (?='' OR profile=?) "
+            "ORDER BY profile,overview,ordinal LIMIT ?",
+            (key, key, key, p, p, limit),
+        )
+        return [
+            {
+                **dict(r),
+                "records": [
+                    v[0]
+                    for v in db.execute(
+                        "SELECT id FROM support WHERE profile=? AND claim=? ORDER BY rank",
+                        (r["profile"], r["id"]),
+                    )
+                ],
+            }
+            for r in matches
+        ]
+    facts = db.execute(
+        "SELECT f.*,b.body AS data FROM facts f JOIN bodies b ON b.id=f.body "
+        "WHERE f.id=? AND (?='' OR f.profile=?)",
+        (key, p, p),
+    ).fetchall()
+    if len(facts) > 1:
+        raise ValueError("Ambiguous record, specify --profile")
+    result = {}
+    if facts:
+        r = facts[0]
+        p = r["profile"]
+        refs = json.loads(idx.unpack(r["refs"]))
+        result = {k: r[k] for k in r.keys() if k not in ("refs", "data", "body")}
+        result.update(
+            text=idx.unpack(r["data"])[:4000],
+            ref_count=len(refs),
+            refs=refs[:limit],
+            relations=[
+                dict(v)
+                for v in db.execute(
+                    "SELECT src,kind,dst FROM relations WHERE profile=? AND (src=? OR dst=?) LIMIT ?",
+                    (p, key, key, limit),
+                )
+            ],
+        )
+    else:
+        refs = [key]
+    evidence = []
+    for ref in refs:
+        if not isinstance(ref, str):
+            continue
+        for row in db.execute(
+            "SELECT o.*,s.thread,s.lines FROM occurrences o JOIN sessions s ON s.id=o.session "
+            "WHERE eid=? AND (?='' OR o.profile=?) ORDER BY session,lo LIMIT ?",
+            (ref, p, p, limit - len(evidence)),
+        ):
+            item = dict(row)
+            item["outside_source"] = not 1 <= row["lo"] <= row["hi"] <= row["lines"]
+            evidence.append(item)
+        if len(evidence) >= limit:
+            break
+    result["evidence"] = evidence
+    return result
+
+
+def command(db, root, a):
+    cmd = a.action
+    limit = getattr(a, "limit", 20)
+    if not 1 <= limit <= 500:
+        raise ValueError("--limit must be in 1..500")
+    if cmd in ("stats", "index", "verify"):
+        if cmd == "verify":
+            idx.verify_files(root)
+            if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise ValueError("Index damaged")
+            for _ in replay(
+                root, {r[0] for r in db.execute("SELECT id FROM sessions")}
+            ):
+                pass
+        return {
+            "verified": True if cmd == "verify" else None,
+            "index_bytes": a.index.stat().st_size,
+            "sessions": db.execute("SELECT count(*) FROM sessions").fetchone()[0],
+            "tiers": dict(db.execute("SELECT tier,count(*) FROM facts GROUP BY tier")),
+            "occurrences": db.execute("SELECT count(*) FROM occurrences").fetchone()[0],
+            "claims": db.execute("SELECT count(*) FROM claims").fetchone()[0],
+        }
+    if cmd == "list":
+        return [
+            dict(r)
+            for r in db.execute(
+                "SELECT id,profile,thread,substr(title,1,110) title,turns,lines,first_at,last_at FROM sessions "
+                "WHERE (?='' OR profile=?) AND (?='' OR id IN (SELECT session FROM members WHERE scope=?)) "
+                "AND (instr(lower(title),lower(?)) OR instr(thread,?)) ORDER BY id LIMIT ?",
+                (a.profile, a.profile, a.scope, a.scope, a.query, a.query, limit),
+            )
+        ]
+    if cmd in ("search", "conversation"):
+        start = _parse_timestamp(a.since)
+        end = _parse_timestamp(a.until, end_of_day=True)
+        if start and end and start > end:
+            raise ValueError("Inverted date range")
+    if cmd == "search":
+        return list(
+            idx.search(
+                db,
+                a.query,
+                profile=a.profile,
+                scope=a.scope,
+                tier=a.tier,
+                deep=a.deep,
+                since=start.isoformat() if start else "",
+                until=end.isoformat() if end else "",
+                limit=limit,
+            )
+        )
+    if cmd in ("trace", "claims"):
+        return links(db, a)
+    if cmd == "documents":
+        if not a.query.strip():
+            raise ValueError("Provide document text")
+        result = []
+        for doc in db.execute("SELECT * FROM documents"):
+            text = idx.unpack(doc["excerpt"])
+            pos = text.casefold().find(a.query.casefold())
+            if pos >= 0:
+                result.append(
+                    {
+                        "source": doc["source"],
+                        "page": doc["page"],
+                        "member": doc["member"],
+                        "excerpt": text[max(0, pos - 70) : pos + 150],
+                    }
+                )
+            if len(result) >= limit:
+                break
+        return result
+    if cmd == "files":
+        files = db.execute(
+            "SELECT DISTINCT session,substr(path,-200) path,sha FROM files "
+            "WHERE (? IS NULL OR session=?) AND (?='' OR profile=?) "
+            "AND (instr(lower(path),lower(?)) OR instr(sha,?)=1) LIMIT ?",
+            (a.session, a.session, a.profile, a.profile, a.query, a.query, limit),
+        )
+        result = [dict(r) for r in files]
+        if not a.session and len(result) < limit:
+            result.extend(
+                dict(r)
+                for r in db.execute(
+                    "SELECT DISTINCT substr(path,-200) path,sha FROM filenames WHERE (?='' OR profile=?) "
+                    "AND (instr(lower(path),lower(?)) OR instr(sha,?)=1) LIMIT ?",
+                    (a.profile, a.profile, a.query, a.query, limit - len(result)),
+                )
+            )
+        if not a.session and not a.profile and len(result) < limit:
+            result.extend(
+                dict(r)
+                for r in db.execute(
+                    "SELECT source,count(webp) previews FROM media WHERE instr(source,?)=1 "
+                    "GROUP BY source LIMIT ?",
+                    (a.query, limit - len(result)),
+                )
+            )
+        return result
+    if cmd == "preview":
+        return preview(db, root, a.key, a.output)
+    if cmd == "conversation":
+        sessions = [resolve(db, i) for i in a.sessions]
+        turns = parse_turn_range(a.turn_range)
+        if len(sessions) > 8 or (
+            not a.turn_range and sum(r["bytes"] for r in sessions) > 160 * 1024**2
+        ):
+            raise ValueError("Select fewer sessions or a bounded turn range")
+        if a.output.suffix.lower() not in (".html", ".json"):
+            raise ValueError("Output must be .html or .json")
+        with staged(db, root, sessions, turn_range=turns, embed=not a.no_images) as (
+            con,
+            tmp,
+            invalid,
+        ):
+            payload = build_conversation_export(
+                con,
+                tmp,
+                selectors=[r["thread"] for r in sessions],
+                turn_range=turns,
+                since=a.since,
+                until=a.until,
+                include_raw=a.include_raw,
+                include_tools=not a.no_tools,
+                artifact_roots=[tmp],
+                embed_images=not a.no_images,
+                title="Codex History Archive",
+            )
+            payload["authority"]["archive_invalid_lines"] = invalid
+            result = write_conversation_export(
+                payload, a.output, output_format=a.output.suffix.lower()[1:]
+            )
+            return {**result, "invalid_lines": invalid}
+    r = resolve(db, a.session)
+    if cmd == "lines":
+        span = parse_turn_range(a.span)
+        lo, hi = span.start or 1, span.end or r["lines"]
+        if lo > r["lines"]:
+            raise ValueError("Start line outside source")
+        events = []
+        for _, n, raw in replay(root, {a.session}):
+            if lo <= n <= hi and len(events) < limit:
+                text = raw.decode(errors="replace").rstrip()
+                events.append({"line": n, "event": text if a.raw else text[:480]})
+        return {
+            "thread": r["thread"],
+            "end_outside_source": hi > r["lines"],
+            "limited": len(events) < min(hi, r["lines"]) - lo + 1,
+            "events": events,
+        }
+    if cmd == "export":
+        export_jsonl(root, a.session, a.output)
+        return {"output": str(a.output), "sha256": r["sha"], "lines": r["lines"]}
+    if cmd == "restore":
+        with staged(db, root, [r], native=True, embed=not a.no_images) as (con, tmp, _):
+            return restore_native_thread(
+                con,
+                tmp,
+                selector=r["thread"],
+                artifact_roots=[tmp],
+                codex_home=a.codex_home,
+                codex_bin=a.codex_bin,
+                cwd=a.cwd,
+                title=a.title,
+                image_mode="none" if a.no_images else "deduplicated",
+                dry_run=not a.apply,
+            )
+    raise ValueError("Unsupported command")
+
+
+def main(argv):
+    a = parser().parse_args(argv)
+    a.index = a.index.expanduser().resolve()
+    if a.action == "index":
+        idx.build(a.root.expanduser().resolve(), a.index)
+    if not a.index.is_file():
+        raise FileNotFoundError(
+            "No sealed index. Explicitly run archive index PATH first."
+        )
+    with closing(idx.open_index(a.index)) as db:
+        meta = dict(db.execute("SELECT * FROM meta"))
+        root = Path(meta["root"])
+        if idx.fingerprint(root) != meta["fingerprint"]:
+            raise ValueError("Archive changed. Verify and explicitly reindex.")
+        coverage = dict(
+            db.execute("SELECT profile,max(last_at) FROM sessions GROUP BY profile")
+        )
+        payload = {
+            "mode": "sealed_archive",
+            "current_time": utc_now(),
+            "latest_indexed_activity": coverage,
+            "knowledge_profiles": [
+                r[0] for r in db.execute("SELECT DISTINCT profile FROM facts")
+            ],
+            "absence_inference_allowed": False,
+            "result": command(db, root, a),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0

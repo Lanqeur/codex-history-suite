@@ -7,3 +7,20 @@ dist/
 .coverage
 .venv/
 
+# Keep local profiles, transcripts and generated previews out of commits.
+.env
+.env.*
+!.env.example
+.codex/
+*.sqlite*
+*.db
+*.db-*
+*.jsonl
+*.zst
+*.bundle
+*.pack
+*.zip
+*.html
+/output/
+/tmp/
+

@@ -1,7 +1,7 @@
 {
   "name": "codex-history-suite",
   "interface": {
-    "displayName": "Codex History Suite"
+    "displayName": "Codex History Archive"
   },
   "plugins": [
     {
