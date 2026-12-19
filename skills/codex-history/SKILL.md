@@ -16,16 +16,21 @@ For a named archive use `archive --index PATH COMMAND` consistently. Never
 silently switch archives. Use `archive families` to inspect explicit ancestry.
 Basic seals have message and tool evidence only: trace search hits directly.
 Claims in AI editions are model reports, not independent verification.
-Start with `archive stats`. Report the relevant profile's last indexed activity
-and distinguish it from current_time. Null dates mean unknown coverage. No match
-is not evidence of absence. If unavailable stop; never fall back to a live build.
+Start with `archive stats` and, when source selection matters, `archive sources`.
+Report the relevant profile's last indexed activity and distinguish it from
+current_time. Null dates mean unknown coverage. No match is not evidence of
+absence. If unavailable stop; never fall back to a live build.
 
 - `archive search "terms" --limit 5`: all terms required in body. Use --deep,
-  --tier, --scope, --profile, --since or --until (UTC, fully contained).
+  --tier, --scope, --profile, --since or --until (UTC, fully contained), plus
+  `--device`, `--environment`, `--distro`, `--execution-environment` or
+  `--project` to filter provenance. `environment` is the storage label;
+  `execution-environment` is inferred from the recorded cwd.
 - `archive claims OVERVIEW_ID` -> `archive trace RECORD_OR_EVIDENCE_ID`
   -> `archive lines SESSION LO:HI --limit 5`. Only use --raw on explicit request.
   Prefer corroborated evidence; report missing links, partial ranges and conflicts.
-- `archive list [title]` returns numeric session numbers. Check profile, title,
+- `archive list [title]` returns numeric session numbers. It accepts the same
+  provenance and `--since`/`--until` filters as search. Check profile, title,
   version and dates. Extended and migration versions may lack summaries.
 - `archive conversation 4 8 --turn-range 1:3 -o evidence.html` for bounded
   offline HTML or use .json. --no-tools, --no-images and --include-raw are optional.
@@ -36,3 +41,8 @@ is not evidence of absence. If unavailable stop; never fall back to a live build
 Never infer a present status from an old claim. Only on an explicit request for
 a legacy active profile follow references/live-profile.md instead. For native fork
 direct the user to explicitly invoke $restore-codex-session.
+
+Archives record storage provenance separately from inferred execution cwd.
+Identical thread ID plus content is deduplicated with all origins retained;
+conflicting content is kept as separate `version-N` profiles. Treat source
+roots, device/distro labels, project names and cwd values as private data.

@@ -304,6 +304,7 @@ def search(
     until=None,
     limit=8,
     tier="",
+    origins=None,
 ):
     terms = list(dict.fromkeys(query.casefold().split()))
     if not terms:
@@ -337,6 +338,9 @@ def search(
                        WHEN 'fact_block' THEN 4 ELSE 5 END,f.finish DESC,f.id"""
     seen = set()
     for r in db.execute(sql, params):
+        origin_key = r["profile"], r["scope"]
+        if origins is not None and origin_key not in origins:
+            continue
         # SQLite julianday can round 23:59:59.999999 up to the next midnight.
         if not _timestamp_in_range(r["start"], since, None):
             continue
@@ -354,6 +358,7 @@ def search(
         yield {
             **{k: r[k] for k in r.keys() if k not in ("packed", "body")},
             "excerpt": text[pos : pos + 360],
+            "origins": origins[origin_key] if origins is not None else [],
         }
         if len(seen) >= limit:
             break

@@ -8,21 +8,44 @@ source and converter. No server, scheduler, API key or Git remote is required.
 ## Sealing
 
 ```sh
-codex-history archive plan --source /path/to/codex-home --compression balanced
-codex-history archive create --source /path/to/codex-home --compression balanced -o ./seal
+codex-history archive plan --compression balanced
+codex-history archive create --compression balanced -o ./seal
+codex-history archive --index ./seal.sqlite3 sources
 codex-history archive --index ./seal.sqlite3 verify
 codex-history archive --index ./seal.sqlite3 families
 codex-history archive --index ./seal.sqlite3 search "release" --deep
 ```
 
-The source may be a Codex home or rollout directory. Repeat `--thread PREFIX`
-for a union. Use the same filters on both commands. Dates select by session
-start (UTC for bare dates), not individual turns. Stop writers for a consistent
-point in time: each file has its own frozen byte boundary. The last activity
-timestamp is evidence of contents, never a guarantee of complete coverage.
+Source discovery automatically includes the current Windows Codex home and
+running WSL distribution homes; on WSL it also includes Windows user homes. A
+custom `CODEX_HOME` is included as the current home. `--local-only` limits the
+search to the current local home. Repeat `--source PATH` to select explicit
+sources; explicit sources override automatic discovery. Use `--device LABEL`
+to label a source, `--environment windows|wsl|linux|macos|unknown` to set its
+storage label, `--distro NAME` to override a detected WSL distribution, and
+`--only-execution ENV` to keep only sessions whose inferred execution is
+`windows`, `wsl`, `linux`, `macos`, `posix`, or `unknown`. Repeat `--thread
+PREFIX` for a union. Use the same filters on both commands. Dates select by
+session start (UTC for bare dates), not individual turns.
+
+`archive sources` reports source roots, readiness and exclusion reasons,
+discovered and selected counts, execution-environment counts, and
+`coverage_complete`. `--require-complete` on `plan` or `create` rejects any
+incomplete coverage instead of producing a partial seal. Stop writers for a
+consistent point in time: each file has its own frozen byte boundary. The last
+activity timestamp is evidence of contents, never a guarantee of complete coverage.
 Estimates are heuristics, excluding external attachments, Git and temporary
 space. Allow room for compressed checkpoints, the staged bundle, index and
 SQLite temporary work. Closing an active turn can change the next snapshot.
+
+Each session carries an explicit provenance record. `environment` is the
+storage label supplied or detected for the source; `execution_environment` is
+inferred from the session's recorded cwd. A POSIX path in a Windows home may
+therefore be `posix`, while a path below an explicitly labeled WSL home is
+`wsl`. The record also keeps device, distro, source root, project (the cwd
+basename), archived state and filename. These fields describe where the copy
+was stored and where the command appears to have run; they do not rewrite the
+historical transcript.
 
 Use new output and index paths outside sources. Creation writes
 `NAME.partial` until verified; `--resume` validates content and reuses
@@ -36,14 +59,37 @@ On another device copy only the directory and run
 `archive --index NEW.sqlite3 index DIRECTORY`. Never overwrite a different
 archive's index. This is not an incremental update or a remote backup.
 
+## Query and restore filters
+
+`list` and `search` accept provenance and time filters:
+`--device`, `--environment`, `--distro`, `--execution-environment`,
+`--project`, `--since` and `--until`. The environment filter is the storage
+label; the execution-environment filter is the cwd-derived label. Dates are
+inclusive and a bare date is UTC. For restore, repeat
+`--map-path FROM=TO` to translate historical prefixes for the target machine,
+or pass `--cwd PATH` to choose the restored thread's active working directory.
+Mappings and `--cwd` are restore-time settings; historical paths remain in the
+record as provenance.
+
+## Privacy and default behavior
+
+Provenance can reveal device names, distro names, source roots, project names,
+working directories and file names. Treat archives, indexes, exports and
+source reports as private data. In v0.12.1 the default source behavior changed
+from a single local `CODEX_HOME` to automatic multi-environment discovery.
+Use `--local-only` or explicit repeated `--source PATH` when a narrower scan is
+required.
+
 ## Contents
 
 - `archive.json`: format `codex-history-sealed-v1`, counts, creation time,
   compression, optional repository and enhancement metadata.
 - `records.json`: 1-based session order, profile, thread, explicit parent,
-  family, first/last event, lines, hashes and offsets. Identical rollouts
-  with the same thread ID collapse. Divergent versions keep distinct profiles.
-  Families follow declared ancestry, not inferred topic similarity.
+  family, first/last event, lines, hashes, offsets and provenance origins.
+  Identical thread ID plus identical source content collapse into one record
+  while retaining every origin. Different content for the same thread remains
+  as distinct `version-N` profiles. Families follow declared ancestry, not
+  inferred topic similarity.
 - `records.jsonl.zst`: one independently seekable Zstandard frame per
   session. `original_sha256` covers decompressed source bytes, `sha256`
   covers exported JSONL including any artifact URIs. Preserve tool calls,
@@ -110,6 +156,14 @@ cited ledger batches and may have multiple overviews. Follow `claims`,
 is checked, not truth. Unselected sessions remain in the independent edition.
 
 For supported reasoning models add `--reasoning-effort max` to both commands.
+Use `--full-messages` only with permission to send complete eligible messages
+instead of excerpts. Longer messages are split, automatic context and inline
+data are excluded, adjacent duplicate messages are collapsed. Raw tool results
+stay local. AI summaries still select findings rather than transcribing events.
+Review `no_eligible_messages` for retained sessions without eligible dialogue.
+Use `--workers 1` (default, up to 12) and `--retries 0` (default, up to 5)
+to control parallelism and bounded retries. Each attempt counts against the
+budget; completed batches are reusable on resume.
 The default per-call limit with max effort is 16,384 tokens including reasoning.
 Change it with `--max-tokens` if the gateway reports truncation.
 Usage is reserved before sending, with conservative input byte estimates,

@@ -12,7 +12,7 @@ import tempfile
 import zipfile
 from collections import Counter
 from contextlib import ExitStack, closing, contextmanager
-from pathlib import Path
+from pathlib import Path, PureWindowsPath, PurePosixPath
 
 import zstandard as zstd
 
@@ -83,18 +83,64 @@ def opened(f, size):
                 yield src
 
 
-def discover(a):
-    home = a.source.expanduser().resolve(strict=True)
+def provenance(location, meta, archived, f):
+    cwd = str(meta.get("cwd") or "")
+    normalized = cwd.replace("\\", "/")
+    env = location["environment"]
+    if normalized.lower().startswith(("//wsl$/", "//wsl.localhost/")):
+        execution = "wsl"
+    elif re.match(r"^(?:/{2}|[a-zA-Z]:/)", normalized):
+        execution = "windows"
+    elif normalized.startswith("/"):
+        if env == "wsl" or re.match(r"^/mnt/[a-z]/", normalized):
+            execution = "wsl"
+        elif env == "macos" or normalized.startswith("/Users/"):
+            execution = "macos"
+        else:
+            execution = "linux" if env == "linux" else "posix"
+    else:
+        execution = "unknown"
+    return dict(
+        device=location["device"],
+        environment=env,
+        distro=location.get("distro") or "",
+        execution_environment=execution,
+        source_root=str(location["path"]),
+        project=(
+            PureWindowsPath(cwd)
+            if execution == "windows"
+            else PurePosixPath(normalized)
+        ).name,
+        cwd=cwd,
+        archived=archived,
+        filename=f.name,
+    )
+
+
+def _rollouts(root):
+    def fail(err):
+        raise err
+
+    for parent, dirs, files in os.walk(root, onerror=fail):
+        dirs[:] = [
+            n
+            for n in dirs
+            if (Path(parent) / n).resolve().is_relative_to(root.resolve())
+        ]
+        for name in files:
+            if name.startswith("rollout-") and name.endswith((".jsonl", ".jsonl.zst")):
+                yield Path(parent) / name
+
+
+def scan_root(a, location, summary, start, end):
+    home = location["path"]
     roots = [
         home / k for k in ("sessions", "archived_sessions") if (home / k).is_dir()
     ] or [home]
     titles = _session_index(home)
-    start, end = _parse_timestamp(a.since), _parse_timestamp(a.until, end_of_day=True)
-    if start and end and start > end:
-        raise ValueError("Invalid date range")
     result = []
     for root in roots:
-        for f in sorted(root.rglob("rollout-*")):
+        for f in sorted(_rollouts(root)):
             if (
                 f.is_symlink()
                 or not f.is_file()
@@ -114,6 +160,13 @@ def discover(a):
                 r"[a-zA-Z0-9_-]{1,100}", thread
             ):
                 raise ValueError(f"Invalid session header: {f.name}")
+            origin = provenance(location, meta, root.name == "archived_sessions", f)
+            summary["discovered"] += 1
+            if (
+                getattr(a, "only_execution", None)
+                and origin["execution_environment"] != a.only_execution
+            ):
+                continue
             if a.thread and not any(thread.startswith(x) for x in a.thread):
                 continue
             ts = _parse_timestamp(first.get("timestamp") or meta.get("timestamp") or "")
@@ -122,6 +175,7 @@ def discover(a):
             result.append(
                 dict(
                     file=f,
+                    origin=origin,
                     thread=thread,
                     parent=_parent_thread_id(meta),
                     title=titles.get(thread, ""),
@@ -130,8 +184,62 @@ def discover(a):
                     start=ts.isoformat() if ts else "",
                 )
             )
-    if not result:
-        raise ValueError("No matching rollouts")
+    summary.update(
+        files=len(result),
+        threads=len({r["thread"] for r in result}),
+        archived=sum(r["archived"] for r in result),
+        bytes=sum(r["size"] for r in result),
+        excluded=summary["discovered"] - len(result),
+        execution=dict(Counter(r["origin"]["execution_environment"] for r in result)),
+    )
+    return result
+
+
+def discover(a):
+    from .seal_sources import sources
+
+    return discover_locations(a, *sources(a))
+
+
+def discover_locations(a, locations, coverage):
+    start, end = _parse_timestamp(a.since), _parse_timestamp(a.until, end_of_day=True)
+    if start and end and start > end:
+        raise ValueError("Invalid date range")
+    a.coverage = coverage
+    a.source_paths = [loc["path"] for loc in locations]
+    result = []
+    for loc in locations:
+        summary = next(
+            (
+                s
+                for s in coverage
+                if s["status"] == "ready"
+                and Path(s["path"]).resolve() == loc["path"].resolve()
+            ),
+            None,
+        )
+        if summary is None:
+            summary = {**loc, "path": str(loc["path"]), "status": "ready"}
+            coverage.append(summary)
+        summary["discovered"] = 0
+        try:
+            result.extend(scan_root(a, loc, summary, start, end))
+        except OSError as exc:
+            summary.update(status="inaccessible", reason=type(exc).__name__)
+    gaps = [
+        s
+        for s in coverage
+        if s["status"] not in ("ready", "alias", "excluded", "ignored", "skipped")
+    ]
+    a.coverage_complete = not gaps
+    if (
+        not result
+        or (a.require_complete and gaps)
+        or (a.source and any(s["status"] in ("missing", "inaccessible") for s in gaps))
+    ):
+        raise ValueError(
+            "No matching rollouts or incomplete sources: " + canonical_json(coverage)
+        )
     return sorted(result, key=lambda r: (r["start"], r["thread"], str(r["file"])))
 
 
@@ -157,6 +265,8 @@ def plan(a):
     ratio = {"aggressive": 0.09, "balanced": 0.28, "lossless": 1.1}[a.compression]
     estimated = int((total - media) * 0.25 + (media - duplicates) * ratio)
     return dict(
+        coverage=a.coverage,
+        coverage_complete=a.coverage_complete,
         files=len(files),
         threads=len({r["thread"] for r in files}),
         events=events,
@@ -341,7 +451,7 @@ def family(thread, parents):
 def seal_parts(parts, root, a):
     counts = Counter()
     metas = []
-    found = set()
+    found = {}
     duplicates = 0
     parents = {m["thread"]: m["parent"] for _, m in parts}
     media_ids = set()
@@ -364,8 +474,8 @@ def seal_parts(parts, root, a):
             ident = (thread, m["original_sha256"])
             if ident in found:
                 duplicates += 1
+                found[ident]["origins"].extend(m["origins"])
                 continue
-            found.add(ident)
             versions[thread] += 1
             profile = (
                 "local" if versions[thread] == 1 else f"version-{versions[thread]}"
@@ -383,6 +493,7 @@ def seal_parts(parts, root, a):
                     frame_size=packed.tell() - offset,
                 )
             )
+            found[ident] = metas[-1]
             emit(
                 "links",
                 "threads",
@@ -464,6 +575,8 @@ def seal_parts(parts, root, a):
     atomic_write_json(root / "index-counts.json", counts)
     return dict(
         format=VERSION,
+        coverage=a.coverage,
+        coverage_complete=a.coverage_complete,
         created_at=utc_now(),
         compression=a.compression,
         mode="extractive",
@@ -537,8 +650,9 @@ def publish(root, output, index, report):
     )
 
 
-def create(a):
-    files = discover(a)
+def create(a, *, files=None):
+    if files is None:
+        files = discover(a)
     a.allow_root = [p.resolve(strict=True) for p in a.allow_root]
     output, index = destinations(a)
     if a.mirror and len(a.git) != len(a.mirror):
@@ -546,7 +660,7 @@ def create(a):
     if any(
         output.is_relative_to(p) or index.is_relative_to(p)
         for p in [
-            a.source.resolve(),
+            *a.source_paths,
             *(f["file"].parent.resolve() for f in files),
             *(p.resolve(strict=True) for p in a.git + a.mirror),
         ]
@@ -598,7 +712,8 @@ def create(a):
                             raise ValueError("Unsafe checkpoint")
                         folder.rename(Path(temp) / "old")
                     path.rename(folder)
-            parts.append((folder, meta))
+            origin = dict(r["origin"], prefix=r["prefix"], bytes=r["size"])
+            parts.append((folder, dict(meta, origins=[origin])))
         with tempfile.TemporaryDirectory(dir=output.parent) as td:
             root = Path(td) / "bundle"
             root.mkdir()

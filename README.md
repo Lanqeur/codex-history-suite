@@ -29,17 +29,20 @@ python -m pip install ".[archive]"
 
 ### Seal local sessions
 
-Defaults to `sessions` and `archived_sessions` in `CODEX_HOME` or `~/.codex`. Both `.jsonl` and `.jsonl.zst` work. Apply the same optional `--source PATH`, `--thread PREFIX`, `--since` and `--until` to both commands. Dates select entire sessions by start time.
+By default, source discovery finds the current Windows Codex home and the homes of running WSL distributions. On WSL it also finds Windows user homes. A custom `CODEX_HOME` is included when it is the current home. Both `.jsonl` and `.jsonl.zst` work. Use `--local-only` to stay on the current local home, or repeat `--source PATH` to select explicit sources; any explicit `--source` overrides automatic discovery. Apply the same `--source`, `--thread PREFIX`, `--since` and `--until` filters to both commands. Dates select entire sessions by start time.
+
+Set the source device label while planning or creating with `--device LABEL`. `--environment windows|wsl|linux|macos|unknown` sets the storage label, and `--distro NAME` overrides the detected WSL distribution name. These labels are provenance, not proof of where a command ran. The execution environment is inferred separately from each session's working directory: a POSIX path in a Windows home may be `posix`, while a path under an explicitly labeled WSL home is `wsl`. `--only-execution ENV` optionally keeps only sessions whose inferred execution environment is `windows`, `wsl`, `linux`, `macos`, `posix`, or `unknown`.
 
 ```sh
 codex-history archive plan --compression aggressive
 codex-history archive create --compression aggressive -o ../my-seal
+codex-history archive --index ../my-seal.sqlite3 sources
 codex-history archive --index ../my-seal.sqlite3 verify
 codex-history archive --index ../my-seal.sqlite3 list
 codex-history archive --index ../my-seal.sqlite3 search "Codex" --deep
 ```
 
-Choose new destinations. Add `--resume` to the same create command after interruption. Creation leaves your default index unchanged. Pass `--index` on every query or set `CODEX_HISTORY_ARCHIVE_INDEX`. Only the archive directory needs to travel; rebuild the index after moving.
+The `archive sources` report shows discovered, ready, missing, inaccessible and excluded locations, per-source execution counts, and `coverage_complete`. Add `--require-complete` to `plan` or `create` to reject incomplete coverage instead of sealing a partial set. Choose new destinations. Add `--resume` to the same create command after interruption. Creation leaves your default index unchanged. Pass `--index` on every query or set `CODEX_HISTORY_ARCHIVE_INDEX`. Only the archive directory needs to travel; rebuild the index after moving.
 
 The default `balanced` and `aggressive` modes replace convertible inline images with deduplicated previews. **Original pixels are not recoverable** by default. Choose `lossless` for byte-exact JSONL. Review issues in `archive.json` and `records.json`; do not automatically delete sources. Offline output indexes messages and tool evidence without AI conclusions or local file capture. See [format and operations](docs/archive-format.md) for file allowlists, Git differences and capped model enrichment.
 
@@ -79,7 +82,7 @@ codex-history archive trace RECORD_OR_EVIDENCE_ID
 codex-history archive lines 4 20:26
 ```
 
-Replace IDs, session numbers and line ranges with values from your results. Search requires every term in the body. It starts with higher-level records. Add `--deep` for detail or use `--tier`, `--profile` and `--scope`. Date filters require the record to fall entirely inside the requested interval. A date without a time is interpreted in UTC.
+Replace IDs, session numbers and line ranges with values from your results. `list` and `search` accept `--device`, `--environment`, `--distro`, `--execution-environment`, `--project`, `--since` and `--until` to narrow provenance and time. Search requires every term in the body. It starts with higher-level records. Add `--deep` for detail or use `--tier`, `--profile` and `--scope`. Date filters require the record to fall entirely inside the requested interval. A date without a time is interpreted in UTC.
 
 Check `latest_indexed_activity` per profile. It is the last represented activity, not a guarantee of full coverage. Only `knowledge_profiles` have searchable summaries. Use `list` and `conversation` for transcript-only versions. A missing match never proves something did not happen.
 
@@ -97,10 +100,12 @@ codex-history archive restore 4 --cwd .
 
 The offline viewer supports Markdown, tables, Mermaid and embedded WebP. Use a new output path. JSONL exports contain normalized records, not necessarily the original bytes. Document previews may contain only text and compressed images. New seals seek directly to the selected session. Older archives may require sequential replay.
 
-**Restore is a dry run by default.** Check the version, size, target home and working directory. Only then repeat with `--apply` to create a separate thread through the local Codex app-server. This requires a compatible Codex CLI. Existing threads are not overwritten.
+For restore, repeat `--map-path FROM=TO` to translate historical path prefixes for the target machine, or use `--cwd PATH` to set the restored thread's active working directory. Path mappings and the active working directory are restore-time settings; the recorded historical cwd remains provenance. Identical thread IDs with identical content are deduplicated while every source origin is retained. Different content for one thread is kept as separate `version-N` profiles.
+
+**Restore is a dry run by default.** Check the version, size, target home, path mappings and working directory. Only then repeat with `--apply` to create a separate thread through the local Codex app-server. This requires a compatible Codex CLI. Existing threads are not overwritten.
 
 ## Privacy and development
 
-Keep the archive, index and exports private. They can contain prompts, credentials, paths, tool output and business documents. Review before sharing. See [security guidance](SECURITY.md) and [contributing](CONTRIBUTING.md).
+Keep the archive, index and exports private. Provenance records include device and environment labels, distro, source root, inferred execution environment, project and historical cwd, in addition to prompts, credentials, tool output and business documents. Review these fields before sharing. See [security guidance](SECURITY.md) and [contributing](CONTRIBUTING.md).
 
 Run `python -m pip install ".[dev]"` and `python -m pytest`. See `codex-history archive --help` for all archive commands.

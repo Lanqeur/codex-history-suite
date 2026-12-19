@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import os
 import shutil
 import tempfile
@@ -62,6 +65,13 @@ def add_parser(sub):
     )
     s.add_argument("--max-cost-cny", type=float)
     s.add_argument("--max-calls", type=int, default=100)
+    s.add_argument("--workers", type=int, choices=range(1, 13), default=1)
+    s.add_argument("--retries", type=int, choices=range(0, 6), default=0)
+    s.add_argument(
+        "--full-messages",
+        action="store_true",
+        help="Include complete eligible messages instead of 1200-character excerpts",
+    )
     s.add_argument("--max-tokens", type=int, help="Per-call cap including reasoning")
     s.add_argument("--reasoning-effort", choices=["low", "medium", "high", "max"])
     s.add_argument("--allow-send", action="store_true")
@@ -130,12 +140,12 @@ def complete(a, prompt):
     )
 
 
-def batches(inputs):
+def batches(inputs, limit=24000):
     batch = []
     size = 0
     for item in inputs:
         n = len(line(item))
-        if batch and size + n > 24000:
+        if batch and size + n > limit:
             yield batch
             batch = []
             size = 0
@@ -145,7 +155,7 @@ def batches(inputs):
         yield batch
 
 
-def tasks(root, sessions):
+def tasks(root, sessions, full=False):
     groups = defaultdict(list)
     wanted = {(r["profile"], r["thread"]) for r in sessions}
     for row in idx.rows(root, "summaries"):
@@ -153,14 +163,32 @@ def tasks(root, sessions):
         pair = row["profile"], d["scope_id"]
         if pair not in wanted or d.get("category") not in ("user", "assistant", "goal"):
             continue
-        text = d["text"][:1200]
-        if text.lstrip().startswith(BOOTSTRAP) or ";base64," in text:
+        text = d["text"] if full else d["text"][:1200]
+        if text.lstrip().startswith(BOOTSTRAP):
             continue
-        if not text or (groups[pair] and groups[pair][-1]["text"] == text):
+        if ";base64," in text:
+            text = re.sub(
+                r"data:[^;\s]+;base64,[\w+/=]+", "[inline data omitted]", text
+            )
+        if not text or (
+            groups[pair]
+            and groups[pair][-1]["text"] == text
+            and groups[pair][-1]["role"] == d["category"]
+        ):
             continue
-        groups[pair].append(dict(id=d["record_id"], text=text, role=d["category"]))
+        for start in range(0, len(text), 16000):
+            groups[pair].append(
+                dict(
+                    id=d["record_id"],
+                    text=text[start : start + 16000],
+                    role=d["category"],
+                    offset=start,
+                )
+            )
     for r in sessions:
-        for batch in batches(groups[r["profile"], r["thread"]]):
+        for batch in batches(
+            groups[r["profile"], r["thread"]], 96000 if full else 24000
+        ):
             yield r, batch
 
 
@@ -173,20 +201,56 @@ def price(a, inp, out):
 
 
 def ask(a, cache, batch):
-    prompt = prompt_for(batch)
+    # Short local references avoid transcription errors in opaque record IDs.
+    lookup = {str(i): item["id"] for i, item in enumerate(batch, 1)}
+    prompt = prompt_for([dict(x, id=k) for k, x in zip(lookup, batch)])
     key = sha256_bytes(
-        line([a.endpoint, a.model, a.reasoning_effort, SYSTEM_PROMPT, prompt])
+        line([a.endpoint, a.model, a.reasoning_effort, SYSTEM_PROMPT, prompt, lookup])
     )
-    if key not in cache["done"]:
+    with a.guard:
+        if key in cache["done"]:
+            return cache["done"][key]["items"]
+        if a.stopped.is_set():
+            raise ValueError("Batch stopped. Use --resume after checking the error")
+    for attempt in range(a.retries + 1):
+        try:
+            return request_items(a, cache, key, prompt, lookup)
+        except (ValueError, OSError, KeyError, IndexError) as exc:
+            if attempt >= a.retries or any(
+                t in str(exc)
+                for t in (
+                    "Budget",
+                    "budget",
+                    "quota",
+                    "HTTP 401",
+                    "HTTP 403",
+                    "HTTP 400",
+                    "limit reached",
+                    "--max-tokens",
+                )
+            ):
+                a.stopped.set()
+                raise
+            if a.stopped.wait(2**attempt):
+                raise
+
+
+def request_items(a, cache, key, prompt, lookup):
+    with a.guard:
+        if a.stopped.is_set():
+            raise ValueError("Batch stopped")
         reserve = price(a, len((SYSTEM_PROMPT + prompt).encode()) + 256, token_limit(a))
         if cache["calls"] >= a.max_calls or cache["cost"] + reserve > a.max_cost_cny:
             raise ValueError("Budget exhausted before request. Checkpoint saved.")
         cache["calls"] += 1
         cache["cost"] += reserve
         atomic_write_json(a.state, cache)
-        data, usage, model = complete(a, prompt)
+    data, usage, model = complete(a, prompt)
+    if not isinstance(data, dict):
+        raise ValueError("Invalid model response")
+    with a.guard:
         items = data.get("items")
-        allowed = {x["id"] for x in batch}
+        allowed = set(lookup)
         if not isinstance(items, list) or not 1 <= len(items) <= 6:
             raise ValueError("Invalid model item count; reservation retained")
         for item in items:
@@ -196,8 +260,7 @@ def ask(a, cache, batch):
                 or not item["text"].strip()
                 or not isinstance(item.get("ids"), list)
                 or not item["ids"]
-                or not all(isinstance(x, str) for x in item["ids"])
-                or not set(item["ids"]) <= allowed
+                or not {str(x) for x in item["ids"]} <= allowed
                 or item.get("status")
                 not in {
                     "planned",
@@ -211,6 +274,7 @@ def ask(a, cache, batch):
                 raise ValueError(
                     "Invalid model citation or status; reservation retained"
                 )
+            item["ids"] = list(dict.fromkeys(lookup[str(x)] for x in item["ids"]))
         inp, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
         if isinstance(inp, int) and isinstance(out, int) and inp > 0 and out > 0:
             cache["cost"] += price(a, inp, out) - reserve
@@ -252,7 +316,16 @@ def enrich(a):
     if a.session and any(x < 1 or x > len(records) for x in a.session):
         raise ValueError("Unknown session")
     selected = [r for i, r in enumerate(records, 1) if not a.session or i in a.session]
-    inputs = list(tasks(root, selected))
+    inputs = list(tasks(root, selected, a.full_messages))
+    eligible = {(r["profile"], r["thread"]) for r, _ in inputs}
+    enhanced = [
+        i for i, r in enumerate(records, 1) if (r["profile"], r["thread"]) in eligible
+    ]
+    skipped = [
+        i
+        for i, r in enumerate(records, 1)
+        if (not a.session or i in a.session) and i not in enhanced
+    ]
     if not inputs:
         raise ValueError("No eligible evidence")
     families = defaultdict(list)
@@ -265,13 +338,16 @@ def enrich(a):
     report = dict(
         model=a.model,
         sessions=len(selected),
+        eligible_sessions=len(eligible),
+        no_eligible_messages=skipped,
         message_batches=n,
         estimated_input_tokens=estimate,
         output_token_cap_per_call=token_limit(a),
         initial_reservation_cny=price(a, sum(lengths) + 256 * n, n * token_limit(a)),
         estimated_first_pass_cny=price(a, estimate, n * token_limit(a)),
         possible_aggregation_calls=extra,
-        send="Up to 1200 characters per user, assistant or goal event; then cited findings. No tools or binary files.",
+        send=("Full text" if a.full_messages else "Up to 1200 characters")
+        + " per eligible user, assistant or goal event; then cited findings. No tools or binary files.",
     )
     if not a.apply:
         return dict(report, model_calls=0)
@@ -288,6 +364,8 @@ def enrich(a):
     if dest.is_relative_to(root) or index.is_relative_to(root):
         raise ValueError("Keep output outside input")
     a.state = dest.with_name(dest.name + ".ai-checkpoint.json")
+    a.guard = threading.Lock()
+    a.stopped = threading.Event()
     identity = sha256_bytes(
         line(
             [
@@ -298,6 +376,7 @@ def enrich(a):
                 a.input_price,
                 a.output_price,
                 a.reasoning_effort,
+                a.full_messages,
             ]
         )
     )
@@ -373,11 +452,23 @@ def enrich(a):
                         record_id=k,
                         rank=rank,
                     )
-            return dict(id=rid, text=text[:2400])
+            return dict(id=rid, text=text if a.full_messages else text[:2400])
 
-        for r, b in inputs:
+        def run_batches(batches):
+            with ThreadPoolExecutor(max_workers=a.workers) as pool:
+                pending = [pool.submit(ask, a, cache, b) for b in batches]
+                try:
+                    return [f.result() for f in pending]
+                except BaseException:
+                    a.stopped.set()
+                    for f in pending:
+                        f.cancel()
+                    raise
+
+        results = run_batches([b for r, b in inputs])
+        aggregates = []
+        for (r, b), findings in zip(inputs, results):
             group = r["profile"], r["family"]
-            findings = ask(a, cache, b)
             grouped[group].append(generate(r, b, r["thread"], "ledger", findings))
             if len(families[group]) == 1:
                 generate(r, b, r["family"], "overview", findings)
@@ -390,9 +481,13 @@ def enrich(a):
                 first=min(x["first"] or "" for x in members),
                 last=max(x["last"] or "" for x in members),
             )
-            for batch in batches(items):
+            for batch in batches(items, 96000 if a.full_messages else 24000):
                 if len(items) > 1:
-                    generate(r, batch, fam, "overview")
+                    aggregates.append((r, batch, fam))
+        for (r, batch, fam), findings in zip(
+            aggregates, run_batches([b for _, b, _ in aggregates])
+        ):
+            generate(r, batch, fam, "overview", findings)
         with tempfile.TemporaryDirectory(dir=dest.parent) as td:
             out = Path(td) / "edition"
             out.mkdir()
@@ -423,11 +518,11 @@ def enrich(a):
                 mode="ai",
                 model=a.model,
                 model_calls=cache["calls"],
-                enhanced_sessions=[
-                    i
-                    for i in range(1, len(records) + 1)
-                    if not a.session or i in a.session
-                ],
+                enhanced_sessions=enhanced,
+                no_eligible_messages=skipped,
+                full_messages=a.full_messages,
+                message_batches=len(inputs),
+                aggregation_batches=len(aggregates),
                 returned_models=sorted(
                     {x["model"] for x in cache["done"].values() if x["model"]}
                 ),

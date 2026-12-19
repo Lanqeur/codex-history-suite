@@ -13,6 +13,7 @@ from .archive_replay import export_jsonl, preview, replay, staged
 from .config import default_data_home
 from .conversation import (
     _parse_timestamp,
+    _timestamp_in_range,
     build_conversation_export,
     parse_turn_range,
     write_conversation_export,
@@ -33,6 +34,7 @@ def parser():
     sub.add_parser("stats")
     sub.add_parser("verify")
     sub.add_parser("families")
+    sub.add_parser("sources")
     from .seal_ai import add_parser
 
     add_parser(sub)
@@ -41,8 +43,19 @@ def parser():
         s.add_argument(
             "--source",
             type=Path,
-            default=Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")),
+            action="append",
         )
+        s.add_argument("--device")
+        s.add_argument(
+            "--environment", choices=["windows", "wsl", "linux", "macos", "unknown"]
+        )
+        s.add_argument("--distro")
+        s.add_argument(
+            "--only-execution",
+            choices=["windows", "wsl", "linux", "macos", "posix", "unknown"],
+        )
+        s.add_argument("--local-only", action="store_true")
+        s.add_argument("--require-complete", action="store_true")
         s.add_argument(
             "--compression",
             choices=("lossless", "balanced", "aggressive"),
@@ -84,7 +97,12 @@ def parser():
             s.add_argument("--profile", default="")
         if cmd in ("search", "list", "files", "documents"):
             s.add_argument("query", nargs="?", default="")
-        if cmd in ("search", "conversation"):
+        if cmd in ("list", "search"):
+            for key in ORIGIN_KEYS:
+                s.add_argument(
+                    "--" + key.replace("_", "-"), action="append", default=[]
+                )
+        if cmd in ("search", "conversation", "list"):
             s.add_argument("--since", default="")
             s.add_argument("--until", default="")
         if cmd in ("search", "list"):
@@ -110,6 +128,7 @@ def parser():
             s.add_argument("--no-tools", action="store_true")
             s.add_argument("--no-images", action="store_true")
         if cmd == "restore":
+            s.add_argument("--map-path", action="append", default=[])
             s.add_argument("--codex-home", type=Path)
             s.add_argument("--codex-bin", type=Path)
             s.add_argument("--cwd", type=Path)
@@ -192,8 +211,64 @@ def links(db, a):
     return result
 
 
+ORIGIN_KEYS = ("device", "environment", "distro", "execution_environment", "project")
+
+
+def origins(root, a):
+    filters = {
+        k: {v.casefold() for v in getattr(a, k)} for k in ORIGIN_KEYS if getattr(a, k)
+    }
+    records = idx.read(root, "records.json")
+    if filters and not any(r.get("origins") for r in records):
+        raise ValueError(
+            "This archive predates source provenance; cannot apply source filters"
+        )
+    matches = {}
+    for r in records:
+        items = [
+            o
+            for o in r.get("origins", [])
+            if all(
+                str(o.get(k, "")).casefold() in choices
+                for k, choices in filters.items()
+            )
+        ]
+        if items or not filters:
+            matches[r["profile"], r["thread"]] = items
+    # Never use a mixed-family overview to satisfy a narrower source filter.
+    groups = {}
+    for r in records:
+        if r.get("family"):
+            groups.setdefault((r["profile"], r["family"]), []).append(
+                (r["profile"], r["thread"])
+            )
+    for group, members in groups.items():
+        if all(k in matches for k in members):
+            matches[group] = [o for k in members for o in matches[k]]
+    return matches if filters or any(r.get("origins") for r in records) else None
+
+
+def mappings(values):
+    pairs = []
+    for value in values:
+        source, sep, dest = value.partition("=")
+        if not sep or not source.strip() or not dest.strip():
+            raise ValueError("Expected --map-path FROM=TO")
+        pairs.append((source, str(Path(dest).expanduser().resolve(strict=True))))
+    return pairs
+
+
 def command(db, root, a):
     cmd = a.action
+    if cmd == "sources":
+        metadata = (
+            idx.read(root, "archive.json") if (root / "archive.json").is_file() else {}
+        )
+        return {
+            "coverage": metadata.get("coverage", []),
+            "coverage_complete": metadata.get("coverage_complete"),
+            "created_at": metadata.get("created_at"),
+        }
     if cmd == "blob":
         from .seal_media import extract_blob
 
@@ -225,21 +300,31 @@ def command(db, root, a):
             "occurrences": db.execute("SELECT count(*) FROM occurrences").fetchone()[0],
             "claims": db.execute("SELECT count(*) FROM claims").fetchone()[0],
         }
-    if cmd == "list":
-        return [
-            dict(r)
-            for r in db.execute(
-                "SELECT id,profile,thread,substr(title,1,110) title,turns,lines,first_at,last_at FROM sessions "
-                "WHERE (?='' OR profile=?) AND (?='' OR id IN (SELECT session FROM members WHERE scope=?)) "
-                "AND (instr(lower(title),lower(?)) OR instr(thread,?)) ORDER BY id LIMIT ?",
-                (a.profile, a.profile, a.scope, a.scope, a.query, a.query, limit),
-            )
-        ]
-    if cmd in ("search", "conversation"):
+    if cmd in ("search", "conversation", "list"):
         start = _parse_timestamp(a.since)
         end = _parse_timestamp(a.until, end_of_day=True)
         if start and end and start > end:
             raise ValueError("Inverted date range")
+    if cmd == "list":
+        match = origins(root, a)
+        result = []
+        for r in db.execute(
+            "SELECT id,profile,thread,substr(title,1,110) title,turns,lines,first_at,last_at FROM sessions "
+            "WHERE (?='' OR profile=?) AND (?='' OR id IN (SELECT session FROM members WHERE scope=?)) "
+            "AND (instr(lower(title),lower(?)) OR instr(thread,?)) ORDER BY id",
+            (a.profile, a.profile, a.scope, a.scope, a.query, a.query),
+        ):
+            key = r["profile"], r["thread"]
+            if match is not None and key not in match:
+                continue
+            if not _timestamp_in_range(
+                r["first_at"], start, None
+            ) or not _timestamp_in_range(r["last_at"], None, end):
+                continue
+            result.append(dict(r, origins=match[key] if match is not None else []))
+            if len(result) >= limit:
+                break
+        return result
     if cmd == "search":
         return list(
             idx.search(
@@ -249,6 +334,7 @@ def command(db, root, a):
                 scope=a.scope,
                 tier=a.tier,
                 deep=a.deep,
+                origins=origins(root, a),
                 since=start,
                 until=end,
                 limit=limit,
@@ -376,6 +462,7 @@ def command(db, root, a):
                 artifact_roots=[tmp],
                 codex_home=a.codex_home,
                 codex_bin=a.codex_bin,
+                path_mappings=mappings(a.map_path) if not a.cwd else [],
                 cwd=a.cwd,
                 title=a.title,
                 image_mode="none" if a.no_images else "deduplicated",

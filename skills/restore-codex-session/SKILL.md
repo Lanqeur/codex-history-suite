@@ -10,8 +10,11 @@ For a sealed archive, use `archive list` to identify the exact numeric version.
 Keep the selected `archive --index PATH` on all calls. Codex 0.179+ gets a
 standalone rollout with a fresh ID because paginated forks may depend on a
 missing parent. Earlier clients use a fork. Never change existing rollouts.
-Run `archive restore NUMBER --cwd PATH` first and report the plan. Only after
-explicit confirmation repeat it with --apply. Never replace an existing thread.
+Run `archive restore NUMBER --cwd PATH` first and report the plan. Repeat
+`--map-path FROM=TO` for historical path prefixes that need target-machine
+translation; use `--cwd PATH` for the active working directory. Only after
+explicit confirmation repeat the same mappings and cwd with `--apply`. Never
+replace an existing thread.
 If the archive is unavailable, stop. The rest applies only to legacy profiles.
 
 Restore a canonical transcript snapshot through the target Codex app-server as an independent native fork. Resolve `../../scripts/codex_history.py` relative to this Skill directory and run it with Python 3.11 or newer. The operation makes no model or embedding calls.
@@ -20,7 +23,7 @@ Restore a canonical transcript snapshot through the target Codex app-server as a
 
 1. Identify one exact source thread. Use `conversation QUERY --list --json` when the user supplied a title, topic, or ambiguous fragment.
 2. Run `restore THREAD_ID --dry-run --json` first. Review the source title and activity range, materialized size, image report, target `CODEX_HOME`, Codex version, restored working directory, and warnings.
-3. Choose a valid current working directory with `--cwd` when the historical path is absent or belongs to another device. Historical absolute paths remain inside the transcript as provenance; the restored thread's active working directory is the new path.
+3. Choose a valid current working directory with `--cwd` when the historical path is absent or belongs to another device, and add repeatable `--map-path FROM=TO` entries for path prefixes that need translation. Historical absolute paths remain inside the transcript as provenance; mappings and the restored thread's active working directory are restore-time settings only.
 4. If the dry-run selected the intended thread and has no unaccepted size or path warning, run the same command without `--dry-run`.
 5. Confirm `status=complete`, a native thread ID, rollout path, verified turn count, and restore manifest. Give the user the returned `codex://threads/ID` link and `codex resume ID` command.
 
@@ -30,6 +33,7 @@ Restore a canonical transcript snapshot through the target Codex app-server as a
 python3 ../../scripts/codex_history.py conversation '会话标题关键词' --list --json
 python3 ../../scripts/codex_history.py restore THREAD_ID --dry-run --json
 python3 ../../scripts/codex_history.py restore THREAD_ID --cwd /current/project --json
+python3 ../../scripts/codex_history.py restore THREAD_ID --map-path /old/project=/new/project --cwd /new/project --json
 
 # Restore from an imported device profile into a specific Codex installation.
 python3 ../../scripts/codex_history.py --profile laptop-default restore THREAD_ID \

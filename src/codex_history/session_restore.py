@@ -273,7 +273,7 @@ def _map_path(value: str, mappings: Sequence[tuple[str, str]]) -> str:
     best: tuple[int, str, str] | None = None
     for original, local in mappings:
         prefix = original.replace("\\", "/").rstrip("/")
-        casefold = bool(re.match(r"^[A-Za-z]:/", prefix))
+        casefold = bool(re.match(r"^[A-Za-z]:(?:/|$)", prefix)) or prefix.startswith("//")
         source_value = normalized.casefold() if casefold else normalized
         source_prefix = prefix.casefold() if casefold else prefix
         if source_value == source_prefix or source_value.startswith(source_prefix + "/"):
@@ -283,7 +283,13 @@ def _map_path(value: str, mappings: Sequence[tuple[str, str]]) -> str:
     if not best:
         return value
     suffix = normalized[len(best[1]) :].lstrip("/")
-    return str(Path(best[2]) / suffix) if suffix else best[2]
+    if ".." in suffix.split("/") or re.match(r"^[a-zA-Z]:",suffix):
+        raise ValueError("Unsafe mapped working directory")
+    base=Path(best[2]).expanduser().resolve()
+    mapped=(base/suffix).resolve()
+    if not mapped.is_relative_to(base):
+        raise ValueError("Mapped working directory escapes its target")
+    return str(mapped)
 
 
 def materialize_thread_snapshot(
@@ -599,7 +605,22 @@ def _independent_copy(staging: Path, home: Path, cwd: Path) -> tuple[str, Path]:
         header = json.loads(src.readline())
         meta = header["payload"]
         meta.update(id=key, cwd=str(cwd))
-        for field in ("forked_from_id", "forked_from", "parent_thread_id", "dynamic_tools", "dynamicTools"):
+        if "session_id" in meta:
+            meta["session_id"] = key
+        if "runtime_workspace_roots" in meta:
+            meta["runtime_workspace_roots"] = [str(cwd)]
+        if meta.get("thread_source") == "subagent" or (
+            isinstance(meta.get("source"), dict) and "subagent" in meta["source"]
+        ):
+            # Codex requires the original parent when resuming a managed agent.
+            # Only the new copy is detached; the archive retains its lineage.
+            meta.update(source="vscode", thread_source="user")
+            for field in ("agent_path", "agent_nickname", "agent_role", "multi_agent_version"):
+                meta.pop(field, None)
+        for field in (
+            "forked_from_id", "forked_from", "parent_thread_id", "dynamic_tools",
+            "dynamicTools", "creator_user_id", "creator_account_id",
+        ):
             meta.pop(field, None)
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
             pending = Path(tmp.name)
@@ -669,10 +690,12 @@ def restore_native_thread(
             max_transcript_bytes=max_transcript_bytes,
         )
         original_cwd = str(materialized["source_cwd"] or "")
-        mapped_cwd = _map_path(original_cwd, path_mappings) if original_cwd else ""
+        mapped_cwd = _map_path(original_cwd, path_mappings) if original_cwd and not cwd else ""
         if cwd:
             target_cwd = cwd.expanduser().resolve()
             cwd_basis = "explicit"
+        elif path_mappings and mapped_cwd and mapped_cwd != original_cwd and not Path(mapped_cwd).is_dir():
+            raise FileNotFoundError(f"Mapped working directory does not exist: {mapped_cwd}")
         elif mapped_cwd and Path(mapped_cwd).expanduser().is_dir():
             target_cwd = Path(mapped_cwd).expanduser().resolve()
             cwd_basis = "mapped_source"

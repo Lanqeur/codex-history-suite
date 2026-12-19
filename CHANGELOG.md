@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.1
+
+- Support opt-in full eligible message batches, bounded parallel calls, per-attempt budget reservations and retries. Report sessions without eligible messages separately.
+- Detach restored sub-agents from unavailable parents on standalone restore and reset the copy's workspace and session identity.
+
+- Discover the current Windows Codex home and running WSL distribution homes automatically; on WSL also discover Windows user homes and include a custom current `CODEX_HOME`. `--local-only` limits discovery to the current local home, while repeated explicit `--source PATH` values override automatic discovery.
+- Add `plan`/`create` source labels with `--device`, storage labels with `--environment windows|wsl|linux|macos|unknown`, `--distro`, and optional `--only-execution windows|wsl|linux|macos|posix|unknown` filtering. Infer execution environment separately from the recorded cwd; a POSIX path in a Windows home may be `posix`, while a path under an explicitly labeled WSL home is `wsl`.
+- Add `archive sources` coverage reports and `--require-complete` to reject incomplete source coverage before sealing.
+- Add provenance filters to `list` and `search`: `--device`, `--environment`, `--distro`, `--execution-environment`, `--project`, `--since` and `--until`.
+- Add repeatable restore `--map-path FROM=TO` mappings alongside `--cwd`. Keep historical paths as provenance while using mappings and the selected cwd only for restore-time materialization.
+- Preserve all origins when deduplicating identical thread ID plus content, and retain conflicting copies as separate `version-N` profiles. Source reports and provenance records expose device, storage environment, distro, execution environment, project and cwd, so archives, indexes, exports and reports must be handled as private data.
+
 ## 0.12.0
 
 - Seal local JSONL or Zstandard rollouts with explicit source filters, estimates, resumable checkpoints and separate verified SQLite indexes. Keep reading earlier archives.

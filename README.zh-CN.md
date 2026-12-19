@@ -29,17 +29,20 @@ python -m pip install ".[archive]"
 
 ### 从本机封存
 
-默认扫描 `CODEX_HOME`（未设置时为 `~/.codex`）中的 `sessions` 和 `archived_sessions`，支持 `.jsonl`、`.jsonl.zst`。可在两条命令中都加 `--source PATH`、`--thread ID前缀`、`--since` 和 `--until`。日期按会话开始时间筛选，保留整段会话。
+默认自动发现当前 Windows Codex home 和正在运行的 WSL 发行版 home；在 WSL 中还会发现 Windows 用户 home，自定义 `CODEX_HOME` 也会作为当前 home 纳入。支持 `.jsonl`、`.jsonl.zst`。使用 `--local-only` 只扫描当前本地 home，或重复 `--source PATH` 显式指定来源；任何显式 `--source` 都会覆盖自动发现。可在两条命令中使用相同的 `--source`、`--thread ID前缀`、`--since` 和 `--until`。日期按会话开始时间筛选，保留整段会话。
+
+规划或创建时用 `--device LABEL` 设置来源设备标签。`--environment windows|wsl|linux|macos|unknown` 设置存储标签，`--distro NAME` 可覆盖检测到的 WSL 发行版名称。这些标签是 provenance，不证明命令实际在哪里执行。执行环境会根据每个会话的工作目录单独推断：Windows home 下的 POSIX 路径可能是 `posix`，而显式标记为 WSL home 下的路径是 `wsl`。`--only-execution ENV` 可选地只保留推断执行环境为 `windows`、`wsl`、`linux`、`macos`、`posix` 或 `unknown` 的会话。
 
 ```sh
 codex-history archive plan --compression aggressive
 codex-history archive create --compression aggressive -o ../my-seal
+codex-history archive --index ../my-seal.sqlite3 sources
 codex-history archive --index ../my-seal.sqlite3 verify
 codex-history archive --index ../my-seal.sqlite3 list
 codex-history archive --index ../my-seal.sqlite3 search "Codex" --deep
 ```
 
-输出目录和索引必须是新路径。中断后在同一创建命令后加 `--resume`。新包不接管默认索引，后续每次查询都带上 `--index`，或设置 `CODEX_HISTORY_ARCHIVE_INDEX`。跨设备只需带归档目录，再建索引。
+`archive sources` 报告会列出发现、ready、missing、inaccessible 和 excluded 的位置、各来源的执行环境计数以及 `coverage_complete`。在 `plan` 或 `create` 加 `--require-complete` 会在覆盖不完整时拒绝创建，而不是封存部分来源。输出目录和索引必须是新路径。中断后在同一创建命令后加 `--resume`。新包不接管默认索引，后续每次查询都带上 `--index`，或设置 `CODEX_HISTORY_ARCHIVE_INDEX`。跨设备只需带归档目录，再建索引。
 
 默认 `balanced` 和 `aggressive` 会用去重后的压缩预览替代可转换图片，**不能还原原图**。`lossless` 保留原始 JSONL 字节。请检查 `archive.json` 和 `records.json` 中的异常，不要自动删除来源。默认只索引消息和执行证据，不读取引用路径，不生成 AI 结论。附件白名单、Git 差异和限额模型增强见[格式与操作说明](docs/archive-format.md)。
 
@@ -79,7 +82,7 @@ codex-history archive trace RECORD_OR_EVIDENCE_ID
 codex-history archive lines 4 20:26
 ```
 
-将示例中的 ID、会话序号和行号替换为上一步的查询结果。所有关键词都要命中正文，默认只查高层记录。加 `--deep` 查明细，也可通过 `--tier`、`--profile`、`--scope` 限定范围。时间筛选要求整条记录都落在指定区间内，只有日期时按 UTC 解释。
+将示例中的 ID、会话序号和行号替换为上一步的查询结果。`list` 和 `search` 都支持 `--device`、`--environment`、`--distro`、`--execution-environment`、`--project`、`--since` 和 `--until`，用于按 provenance 和时间收窄结果。所有关键词都要命中正文，默认只查高层记录。加 `--deep` 查明细，也可通过 `--tier`、`--profile`、`--scope` 限定范围。时间筛选要求整条记录都落在指定区间内，只有日期时按 UTC 解释。
 
 请分组看 `latest_indexed_activity`。它表示归档中最后一次已知活动，不代表此前内容完整。只有 `knowledge_profiles` 中的版本有可检索的摘要。仅有原文的版本请通过 `list` 和 `conversation` 查阅。没有搜到，不能推断事情没有发生。
 
@@ -97,10 +100,12 @@ codex-history archive restore 4 --cwd .
 
 离线预览支持 Markdown、表格、Mermaid 和内嵌 WebP。请使用尚不存在的输出路径。JSONL 导出的是规范化记录，不保证与最初的文件逐字节相同。文档可能只保留文字和压缩预览。新包可直接定位会话，较早的共享字典归档可能需要顺序回放。
 
-**恢复默认只预演。** 核对版本、大小、目标 Codex 目录和工作目录后，再加 `--apply` 通过本地 Codex app-server 创建独立会话。此操作需要兼容的 Codex CLI，不会覆盖已有会话。
+恢复时可重复使用 `--map-path FROM=TO` 将历史路径前缀映射到目标机器，或用 `--cwd PATH` 设置恢复线程的活动工作目录。路径映射和活动工作目录只是恢复时设置，记录中的历史 cwd 仍作为 provenance。线程 ID 和内容完全相同的副本会去重，但保留全部来源；同一线程的不同内容会保存为独立的 `version-N` profile。
+
+**恢复默认只预演。** 核对版本、大小、目标 Codex 目录、路径映射和工作目录后，再加 `--apply` 通过本地 Codex app-server 创建独立会话。此操作需要兼容的 Codex CLI，不会覆盖已有会话。
 
 ## 隐私与开发
 
-归档、索引和导出结果都应妥善保管。它们可能包含提示词、凭据、路径、工具输出和业务文档，分享前请先审阅。参见[安全说明](SECURITY.md)和[贡献指南](CONTRIBUTING.md)。
+归档、索引和导出结果都应妥善保管。Provenance 还包含设备和环境标签、发行版、来源根目录、推断执行环境、项目名和历史 cwd，以及提示词、凭据、工具输出和业务文档，分享前请先审阅这些字段。参见[安全说明](SECURITY.md)和[贡献指南](CONTRIBUTING.md)。
 
 运行 `python -m pip install ".[dev]"` 和 `python -m pytest` 进行开发测试。完整命令见 `codex-history archive --help`。
