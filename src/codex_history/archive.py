@@ -210,8 +210,8 @@ def command(db, root, a):
                 scope=a.scope,
                 tier=a.tier,
                 deep=a.deep,
-                since=start.isoformat() if start else "",
-                until=end.isoformat() if end else "",
+                since=start,
+                until=end,
                 limit=limit,
             )
         )

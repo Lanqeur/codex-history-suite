@@ -13,6 +13,7 @@ from pathlib import Path
 
 import zstandard as zstd
 
+from .conversation import _timestamp_in_range
 from .util import utc_now
 
 SCHEMA = """
@@ -275,7 +276,7 @@ def open_index(target):
 
 
 def search(
-    db, query, *, deep=False, scope="", profile="", since="", until="", limit=8, tier=""
+    db, query, *, deep=False, scope="", profile="", since=None, until=None, limit=8, tier=""
 ):
     terms = list(dict.fromkeys(query.casefold().split()))
     if not terms:
@@ -288,12 +289,6 @@ def search(
             params.append(value)
     if not (deep or tier):
         filters.append("f.tier NOT IN ('core','fact_block')")
-    if since:
-        filters.append("julianday(f.start)>=julianday(?)")
-        params.append(since)
-    if until:
-        filters.append("julianday(f.finish)<=julianday(?)")
-        params.append(until)
     # FTS detail=none can only match individual trigrams. Check complete terms
     # against the actual body, including one- and two-character terms.
     grams = list(dict.fromkeys(t[i : i + 3] for t in terms for i in range(len(t) - 2)))[
@@ -309,6 +304,11 @@ def search(
                        WHEN 'fact_block' THEN 4 ELSE 5 END,f.finish DESC,f.id"""
     seen = set()
     for r in db.execute(sql, params):
+        # SQLite julianday can round 23:59:59.999999 up to the next midnight.
+        if not _timestamp_in_range(r["start"], since, None):
+            continue
+        if not _timestamp_in_range(r["finish"], None, until):
+            continue
         key = (r["profile"], r["scope"], r["body"], r["status"])
         if key in seen:
             continue

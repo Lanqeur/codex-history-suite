@@ -106,6 +106,10 @@ def test_archive(sealed, tmp_path, capsys):
     assert run("search", "任务 abcd")[0]["id"] == "K"
     assert not run("search", "任务 title")
     assert not run("search", "abcd", "--until", "2026-01-02")
+    assert not run("search", "abcd", "--until", "2026-01-03T07:59:59.999999+08:00")
+    assert run("search", "abcd", "--until", "2026-01-03T08:00:00+08:00")
+    assert not run("search", "abcd", "--since", "2026-01-01T00:00:00.000001Z")
+    assert run("search", "abcd", "--since", "2026-01-01")
     assert run("trace", "K")["evidence"][0]["session"] == 2
     assert run("lines", 2, "2:4")["limited"] is False
     result = run("conversation", 2, "--turn-range", "1", "-o", tmp_path / "sample.html")
