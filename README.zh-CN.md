@@ -4,17 +4,18 @@
 
 **查当时的决定，核对原始证据，或重新接续一段旧会话。** Codex History Archive 只在你明确要求时读取本地封存档案。日常记忆交给 Codex，项目现状以当前代码、文档和运行环境为准。
 
-三个 Skill 都需要显式调用。归档命令不会扫描当前会话、常驻后台、调用模型或向量 API，也不会自动切换到在线知识库。
+三个 Skill 都需要显式调用。查询不扫描当前会话，不常驻后台，也不回退到在线设备库。仅在你明确要求封存时扫描原始目录。模型增强是独立的可选操作。
 
 ## 从哪里开始
 
 | 手头的数据 | 下一步 |
 | --- | --- |
 | 已解包的精简归档，包含 `records.json`、`records.jsonl.zst` 和 `checksums.json` | 按下文建立索引，无需 API Key。 |
-| 原始 Codex 会话目录、传统设备库、存量或增量 ZIP | 查看[传统设备库指南](docs/profiles.zh-CN.md)。其中的模型和同步功能与归档模式相互独立。 |
+| 本机原始 Codex 会话 | 先 `archive plan`，再 `archive create`，自动生成独立索引。 |
+| 传统设备库、存量或增量 ZIP | 查看[传统设备库指南](docs/profiles.zh-CN.md)。 |
 | 已在本机建好索引的归档 | 直接运行 `codex-history archive stats`，或显式调用 `$codex-history`。 |
 
-本仓库提供读取器和工具，**不附带任何个人档案**。传统构建器不会生成这种精简包。`archive index` 需要已有的完整精简归档目录，不能直接读取任意 ZIP 或 JSONL 文件。
+本仓库**不附带个人档案**。从原始会话创建和读取旧精简包都不需要 API Key。
 
 ## 安装与建索引
 
@@ -24,6 +25,27 @@
 git clone https://github.com/Lanqeur/codex-history-suite.git
 cd codex-history-suite
 python -m pip install ".[archive]"
+```
+
+### 从本机封存
+
+默认扫描 `CODEX_HOME`（未设置时为 `~/.codex`）中的 `sessions` 和 `archived_sessions`，支持 `.jsonl`、`.jsonl.zst`。可在两条命令中都加 `--source PATH`、`--thread ID前缀`、`--since` 和 `--until`。日期按会话开始时间筛选，保留整段会话。
+
+```sh
+codex-history archive plan --compression aggressive
+codex-history archive create --compression aggressive -o ../my-seal
+codex-history archive --index ../my-seal.sqlite3 verify
+codex-history archive --index ../my-seal.sqlite3 list
+codex-history archive --index ../my-seal.sqlite3 search "Codex" --deep
+```
+
+输出目录和索引必须是新路径。中断后在同一创建命令后加 `--resume`。新包不接管默认索引，后续每次查询都带上 `--index`，或设置 `CODEX_HISTORY_ARCHIVE_INDEX`。跨设备只需带归档目录，再建索引。
+
+默认 `balanced` 和 `aggressive` 会用去重后的压缩预览替代可转换图片，**不能还原原图**。`lossless` 保留原始 JSONL 字节。请检查 `archive.json` 和 `records.json` 中的异常，不要自动删除来源。默认只索引消息和执行证据，不读取引用路径，不生成 AI 结论。附件白名单、Git 差异和限额模型增强见[格式与操作说明](docs/archive-format.md)。
+
+### 已有精简包：仅在没有索引或移动后执行
+
+```sh
 codex-history archive index "/path/to/lean-archive"
 codex-history archive stats
 codex-history archive verify
@@ -46,7 +68,7 @@ codex plugin add codex-history-suite@codex-history-suite
 
 - `$codex-history` 查一下当初为什么改发布流程，给我看原始消息。
 - `$restore-codex-session` 预演将选中的历史会话恢复为新会话。
-- `$build-codex-history` 给已有精简归档建立索引，不构建在线设备库。
+- `$build-codex-history` 先估算本机封存体积，确认后创建独立归档和索引。
 
 ## 从结论追到原文
 
@@ -73,7 +95,7 @@ codex-history archive preview ATTACHMENT_ID -o preview
 codex-history archive restore 4 --cwd .
 ```
 
-离线预览支持 Markdown、表格、Mermaid 和内嵌 WebP。请使用尚不存在的输出路径。JSONL 导出的是规范化记录，不保证与最初的文件逐字节相同。文档可能只保留文字和压缩预览。会话之间共用压缩字典，靠后的会话需要更长的回放时间。
+离线预览支持 Markdown、表格、Mermaid 和内嵌 WebP。请使用尚不存在的输出路径。JSONL 导出的是规范化记录，不保证与最初的文件逐字节相同。文档可能只保留文字和压缩预览。新包可直接定位会话，较早的共享字典归档可能需要顺序回放。
 
 **恢复默认只预演。** 核对版本、大小、目标 Codex 目录和工作目录后，再加 `--apply` 通过本地 Codex app-server 创建独立会话。此操作需要兼容的 Codex CLI，不会覆盖已有会话。
 

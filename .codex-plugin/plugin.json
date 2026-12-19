@@ -1,7 +1,7 @@
 {
   "name": "codex-history-suite",
-  "version": "0.11.0",
-  "description": "Explicit offline lookup and verification of archived Codex transcripts.",
+  "version": "0.12.0",
+  "description": "Seal, search and verify local Codex history on explicit request.",
   "author": {
     "name": "Lanqeur",
     "url": "https://github.com/Lanqeur"
@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "Codex History Archive",
     "shortDescription": "Inspect archived conversations on request.",
-    "longDescription": "Search sealed archives, trace claims to original evidence, preview attachments or explicitly restore a separate session.",
+    "longDescription": "Create a portable archive from local sessions, trace evidence, inspect attachments or restore a separate conversation. Model enrichment is opt-in.",
     "developerName": "Lanqeur",
     "category": "Productivity",
     "capabilities": [],

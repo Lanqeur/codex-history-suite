@@ -9,6 +9,8 @@ import re
 import sqlite3
 import tempfile
 import zipfile
+import io
+import zstandard as zstd
 from contextlib import closing, contextmanager
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -24,6 +26,34 @@ HASH = re.compile(r"[a-f0-9]{64}")
 
 def replay(root, selected):
     """Dictionary references span source boundaries, including unselected sources."""
+    records = read(root, "records.json")
+    if records and "frame_offset" in records[0]:
+        from .seal import Prefix
+
+        with (root / "records.jsonl.zst").open("rb") as src:
+            for sid in sorted(selected):
+                meta = records[sid - 1]
+                src.seek(meta["frame_offset"])
+                digest = hashlib.sha256()
+                size = 0
+                limited = Prefix(src, meta["frame_size"])
+                with io.BufferedReader(
+                    zstd.ZstdDecompressor().stream_reader(limited)
+                ) as f:
+                    for n in range(1, meta["lines"] + 1):
+                        raw = f.readline()
+                        if not raw:
+                            raise ValueError("Truncated frame")
+                        digest.update(raw)
+                        size += len(raw)
+                        yield sid, n, raw
+                    if (
+                        f.read(1)
+                        or size != meta["size"]
+                        or digest.hexdigest() != meta["sha256"]
+                    ):
+                        raise ValueError(f"Transcript integrity check failed: {sid}")
+        return
     values = []
 
     def expand(match):
@@ -226,6 +256,21 @@ def staged(db, root, sessions, *, native=False, turn_range=None, embed=True):
         seen = set()
         invalid = []
 
+        def preview_uri(match):
+            import base64
+
+            try:
+                key = hashlib.sha256(
+                    base64.b64decode(match[2], validate=True)
+                ).hexdigest()
+            except ValueError:
+                return match[0]
+            return (
+                b"codex-history-artifact://sha256/" + key.encode()
+                if key in mappings
+                else match[0]
+            )
+
         def mapped(m):
             key = m[1].decode()
             value = mappings.get(key, key)
@@ -241,6 +286,10 @@ def staged(db, root, sessions, *, native=False, turn_range=None, embed=True):
                     seq, active, offset, chunk, buf = -1, False, 0, 0, bytearray()
                     if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", thread):
                         raise ValueError("Invalid thread identifier")
+                if b";base64," in raw:
+                    from .seal_media import DATA
+
+                    raw = DATA.sub(preview_uri, raw)
                 line = URI.sub(mapped, raw) if native and embed else raw
                 if embed and b"codex-history-artifact://" in raw:
                     for h in URI.findall(raw):

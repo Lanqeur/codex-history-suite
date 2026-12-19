@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "codex-history-suite"
-version = "0.11.0"
+version = "0.12.0"
 description = "On-demand offline search and evidence review for archived Codex conversations"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -12,9 +12,10 @@ authors = [{ name = "Lanqeur" }]
 dependencies = []
 
 [project.optional-dependencies]
-archive = ["zstandard>=0.22,<1"]
+archive = ["zstandard>=0.22,<1", "Pillow>=10"]
+media = ["PyMuPDF>=1.24.3", "imageio-ffmpeg>=0.5"]
 semantic = ["chromadb>=1.0,<2"]
-dev = ["pytest>=8", "pytest-cov>=5", "zstandard>=0.22,<1"]
+dev = ["pytest>=8", "pytest-cov>=5", "zstandard>=0.22,<1", "Pillow>=10", "imageio-ffmpeg>=0.5"]
 
 [project.scripts]
 codex-history = "codex_history.cli:main"

@@ -26,16 +26,44 @@ def parser():
     p.add_argument(
         "--index",
         type=Path,
-        default=Path(
-            os.environ.get(
-                "CODEX_HISTORY_ARCHIVE_INDEX", default_data_home() / "archive.sqlite3"
-            )
-        ),
+        default=None,
     )
     sub = p.add_subparsers(dest="action", required=True)
     sub.add_parser("index").add_argument("root", type=Path)
     sub.add_parser("stats")
     sub.add_parser("verify")
+    sub.add_parser("families")
+    from .seal_ai import add_parser
+
+    add_parser(sub)
+    for action in ("plan", "create"):
+        s = sub.add_parser(action)
+        s.add_argument(
+            "--source",
+            type=Path,
+            default=Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")),
+        )
+        s.add_argument(
+            "--compression",
+            choices=("lossless", "balanced", "aggressive"),
+            default="balanced",
+        )
+        s.add_argument("--since", default="")
+        s.add_argument("--until", default="")
+        s.add_argument("--thread", action="append", default=[])
+        if action == "create":
+            s.add_argument("--output", "-o", type=Path, required=True)
+            s.add_argument("--allow-root", type=Path, action="append", default=[])
+            s.add_argument("--keep-originals", action="store_true")
+            s.add_argument("--max-file-mb", type=int, default=64)
+            s.add_argument("--resume", action="store_true")
+            s.add_argument("--keep-checkpoint", action="store_true")
+            s.add_argument("--git", action="append", type=Path, default=[])
+            s.add_argument("--mirror", action="append", type=Path, default=[])
+    s = sub.add_parser("blob")
+    s.add_argument("key")
+    s.add_argument("--kind", choices=("original", "video"), default="original")
+    s.add_argument("-o", "--output", type=Path, required=True)
     for cmd in (
         "search",
         "list",
@@ -166,6 +194,17 @@ def links(db, a):
 
 def command(db, root, a):
     cmd = a.action
+    if cmd == "blob":
+        from .seal_media import extract_blob
+
+        return extract_blob(root, a.key, a.output, a.kind)
+    if cmd == "families":
+        return [
+            dict(r)
+            for r in db.execute(
+                "SELECT profile,scope,group_concat(session) sessions FROM members GROUP BY profile,scope ORDER BY profile,scope"
+            )
+        ]
     limit = getattr(a, "limit", 20)
     if not 1 <= limit <= 500:
         raise ValueError("--limit must be in 1..500")
@@ -262,6 +301,17 @@ def command(db, root, a):
                     (a.query, limit - len(result)),
                 )
             )
+        from zipfile import ZipFile
+
+        with ZipFile(root / "images.zip") as z:
+            for item in result:
+                sha = item.get("sha", item.get("source", ""))
+                item["original_available"] = sha + ".original" in z.NameToInfo
+        if (root / "archive.json").exists():
+            by_id = {item.get("sha", item.get("source")): item for item in result}
+            for d in idx.rows(root, "documents"):
+                if "video" in d and d["id"] in by_id:
+                    by_id[d["id"]]["video_blob"] = d["video"].split(".")[0]
         return result
     if cmd == "preview":
         return preview(db, root, a.key, a.output)
@@ -336,6 +386,23 @@ def command(db, root, a):
 
 def main(argv):
     a = parser().parse_args(argv)
+    if a.action == "enhance":
+        from .seal_ai import enrich
+
+        print(json.dumps(enrich(a), ensure_ascii=False, indent=2))
+        return 0
+    if a.action in ("plan", "create"):
+        from .seal import create, plan
+
+        result = plan(a) if a.action == "plan" else create(a)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    if not a.index:
+        a.index = Path(
+            os.environ.get(
+                "CODEX_HISTORY_ARCHIVE_INDEX", default_data_home() / "archive.sqlite3"
+            )
+        )
     a.index = a.index.expanduser().resolve()
     if a.action == "index":
         idx.build(a.root.expanduser().resolve(), a.index)

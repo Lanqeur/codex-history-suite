@@ -80,7 +80,20 @@ def fingerprint(root):
 
 def verify_files(root):
     manifest = read(root, "checksums.json")
-    for name in FILES:
+    required = set(FILES)
+    if "archive.json" in manifest or (root / "archive.json").exists():
+        required.add("archive.json")
+        required.update(manifest)
+        if read(root, "archive.json").get("format") != "codex-history-sealed-v1":
+            raise ValueError("Unsupported sealed archive format")
+    for name in required:
+        if (
+            Path(name).name != name
+            or "\\" in name
+            or ":" in name
+            or (root / name).is_symlink()
+        ):
+            raise ValueError("Invalid sealed member path")
         with (root / name).open("rb") as f:
             if hashlib.file_digest(f, "sha256").hexdigest() != manifest.get(name):
                 raise ValueError(f"Archive digest mismatch: {name}")
@@ -250,6 +263,11 @@ def build(root: Path, target: Path):
         with closing(open_index(target)) as old:
             if old.execute("PRAGMA application_id").fetchone()[0] != 0x43484131:
                 raise ValueError("Refusing to replace an unrelated database")
+            bound = old.execute("SELECT value FROM meta WHERE key='root'").fetchone()
+            if not bound or Path(bound[0]).resolve() != root.resolve():
+                raise ValueError(
+                    "Index belongs to a different archive. Choose a new --index."
+                )
     with tempfile.TemporaryDirectory(dir=target.parent) as folder:
         temp = Path(folder) / "index.db"
         with closing(sqlite3.connect(temp)) as db:
@@ -276,7 +294,16 @@ def open_index(target):
 
 
 def search(
-    db, query, *, deep=False, scope="", profile="", since=None, until=None, limit=8, tier=""
+    db,
+    query,
+    *,
+    deep=False,
+    scope="",
+    profile="",
+    since=None,
+    until=None,
+    limit=8,
+    tier="",
 ):
     terms = list(dict.fromkeys(query.casefold().split()))
     if not terms:
@@ -285,8 +312,14 @@ def search(
     filters = []
     for column, value in (("scope", scope), ("profile", profile), ("tier", tier)):
         if value:
-            filters.append("f." + column + "=?")
-            params.append(value)
+            if column == "scope":
+                filters.append(
+                    "(f.scope=? OR f.scope IN (SELECT thread FROM sessions JOIN members ON session=id WHERE members.scope=? AND members.profile=f.profile))"
+                )
+                params.extend([value, value])
+            else:
+                filters.append("f." + column + "=?")
+                params.append(value)
     if not (deep or tier):
         filters.append("f.tier NOT IN ('core','fact_block')")
     # FTS detail=none can only match individual trigrams. Check complete terms

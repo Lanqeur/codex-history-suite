@@ -4,17 +4,18 @@
 
 **Look up an old decision, inspect its evidence, or reopen the conversation.** Codex History Archive searches a sealed local snapshot only when you ask. It does not replace Codex memory or tell you what is happening in a project today.
 
-All three skills require explicit invocation. The archive commands do not scan your current sessions, run a background service, call a model or embedding API, or fall back to a live profile.
+All three skills require explicit invocation. Searches never scan live sessions, run a background service or fall back to a live profile. Only explicit sealing scans local rollouts; model enrichment is a separate opt-in.
 
 ## Choose a starting point
 
 | What you have | Where to start |
 | --- | --- |
 | An extracted lean archive with `records.json`, `records.jsonl.zst` and `checksums.json` | Index it below. No API key needed. |
-| A raw Codex sessions directory, a classic profile or a baseline/delta ZIP | Use the [classic profile guide](docs/profiles.md). Its optional model and sync features are separate. |
+| Raw Codex sessions | Run `archive plan`, then `archive create` for a new snapshot and index. |
+| A classic profile or a baseline/delta ZIP | Use the [classic profile guide](docs/profiles.md). |
 | An archive already indexed on this machine | Run `codex-history archive stats` or invoke `$codex-history`. |
 
-This repository ships the reader and tools, **not a personal archive**. The classic builder does not produce this lean format. `archive index` reads an existing complete archive directory, not an arbitrary ZIP or JSONL file.
+This repository ships **no personal archive**. Neither creating a local snapshot nor reading an existing one needs an API key.
 
 ## Install and index
 
@@ -24,6 +25,27 @@ Use Python 3.11+ with SQLite FTS5 and the trigram tokenizer. From a terminal:
 git clone https://github.com/Lanqeur/codex-history-suite.git
 cd codex-history-suite
 python -m pip install ".[archive]"
+```
+
+### Seal local sessions
+
+Defaults to `sessions` and `archived_sessions` in `CODEX_HOME` or `~/.codex`. Both `.jsonl` and `.jsonl.zst` work. Apply the same optional `--source PATH`, `--thread PREFIX`, `--since` and `--until` to both commands. Dates select entire sessions by start time.
+
+```sh
+codex-history archive plan --compression aggressive
+codex-history archive create --compression aggressive -o ../my-seal
+codex-history archive --index ../my-seal.sqlite3 verify
+codex-history archive --index ../my-seal.sqlite3 list
+codex-history archive --index ../my-seal.sqlite3 search "Codex" --deep
+```
+
+Choose new destinations. Add `--resume` to the same create command after interruption. Creation leaves your default index unchanged. Pass `--index` on every query or set `CODEX_HISTORY_ARCHIVE_INDEX`. Only the archive directory needs to travel; rebuild the index after moving.
+
+The default `balanced` and `aggressive` modes replace convertible inline images with deduplicated previews. **Original pixels are not recoverable** by default. Choose `lossless` for byte-exact JSONL. Review issues in `archive.json` and `records.json`; do not automatically delete sources. Offline output indexes messages and tool evidence without AI conclusions or local file capture. See [format and operations](docs/archive-format.md) for file allowlists, Git differences and capped model enrichment.
+
+### Already sealed? Index only if missing or moved
+
+```sh
 codex-history archive index "/path/to/lean-archive"
 codex-history archive stats
 codex-history archive verify
@@ -46,7 +68,7 @@ Make sure the Python interpreter used by Codex also has `zstandard`. Start a new
 
 - `$codex-history` Find the decision to change the release process and show the original messages.
 - `$restore-codex-session` Preview restoring the selected session in a new thread.
-- `$build-codex-history` Index my existing sealed archive. Do not build a live profile.
+- `$build-codex-history` Estimate my local snapshot first, then create an independent archive and index after confirmation.
 
 ## Follow a claim to its source
 
@@ -73,7 +95,7 @@ codex-history archive preview ATTACHMENT_ID -o preview
 codex-history archive restore 4 --cwd .
 ```
 
-The offline viewer supports Markdown, tables, Mermaid and embedded WebP. Use a new output path. JSONL exports contain normalized records, not necessarily the original bytes. Document previews may contain only text and compressed images. Later sessions can take longer to extract because replay uses a shared compression dictionary.
+The offline viewer supports Markdown, tables, Mermaid and embedded WebP. Use a new output path. JSONL exports contain normalized records, not necessarily the original bytes. Document previews may contain only text and compressed images. New seals seek directly to the selected session. Older archives may require sequential replay.
 
 **Restore is a dry run by default.** Check the version, size, target home and working directory. Only then repeat with `--apply` to create a separate thread through the local Codex app-server. This requires a compatible Codex CLI. Existing threads are not overwritten.
 

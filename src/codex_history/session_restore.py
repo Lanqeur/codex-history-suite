@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
@@ -585,6 +587,42 @@ def _rollout_summary(path: Path) -> dict[str, Any]:
     }
 
 
+def _independent_copy(staging: Path, home: Path, cwd: Path) -> tuple[str, Path]:
+    # Paginated forks depend on a persistent source. Never bind to a live thread
+    # with the same ID as the historical snapshot.
+    key = str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+    folder = home / "sessions" / now.strftime("%Y/%m/%d")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"rollout-{now:%Y-%m-%dT%H-%M-%S}-{key}.jsonl"
+    with staging.open("rb") as src:
+        header = json.loads(src.readline())
+        meta = header["payload"]
+        meta.update(id=key, cwd=str(cwd))
+        for field in ("forked_from_id", "forked_from", "parent_thread_id", "dynamic_tools", "dynamicTools"):
+            meta.pop(field, None)
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
+            pending = Path(tmp.name)
+            try:
+                tmp.write(json.dumps(header, ensure_ascii=False).encode() + b"\n")
+                shutil.copyfileobj(src, tmp)
+                tmp.close()
+                try:
+                    os.link(pending, path)
+                except OSError:
+                    with pending.open("rb") as read, path.open("xb") as dest:
+                        try:
+                            shutil.copyfileobj(read, dest)
+                        except BaseException:
+                            dest.close()
+                            path.unlink()
+                            raise
+            finally:
+                tmp.close()
+                pending.unlink(missing_ok=True)
+    return key, path
+
+
 def restore_native_thread(
     connection: sqlite3.Connection,
     snapshot_root: Path,
@@ -608,6 +646,8 @@ def restore_native_thread(
     target_home_exists = target_home.is_dir()
     executable = _codex_binary(codex_bin)
     version = _codex_version(executable)
+    release = re.search(r"(\d+)\.(\d+)\.\d+", version)
+    standalone = bool(release and tuple(map(int, release.groups())) >= (0, 179))
     restored_title = _restore_title(
         title,
         f"{thread['title']} (restored history)",
@@ -688,7 +728,8 @@ def restore_native_thread(
             "cost": {"model_calls": 0, "embedding_calls": 0, "cost_cny": 0.0},
             "warnings": warnings,
             "safety": {
-                "creates_independent_native_fork": True,
+                "creates_independent_native_fork": not standalone,
+                "creates_standalone_rollout": standalone,
                 "mutates_existing_threads": False,
                 "uses_codex_app_server": True,
                 "transcript_format_is_version_sensitive": True,
@@ -714,20 +755,31 @@ def restore_native_thread(
             )
             initialized = client.wait(0)
             client.send("initialized", None, {})
-            client.send(
-                "thread/fork",
-                1,
-                {
-                    "threadId": str(thread["thread_id"]),
-                    "path": str(staging),
-                    "cwd": str(target_cwd),
-                    "ephemeral": False,
-                },
-            )
-            forked = client.wait(1)
+            if standalone:
+                key, copied = _independent_copy(staging, target_home, target_cwd)
+                client.send("thread/resume", 1, {"threadId": key, "cwd": str(target_cwd)})
+            else:
+                client.send(
+                    "thread/fork",
+                    1,
+                    {
+                        "threadId": str(thread["thread_id"]),
+                        "path": str(staging),
+                        "cwd": str(target_cwd),
+                        "ephemeral": False,
+                    },
+                )
+            try:
+                forked = client.wait(1)
+            except RuntimeError as error:
+                if standalone:
+                    raise RuntimeError(f"Could not resume new copy at {copied}: {error}") from error
+                raise
             native = dict(forked.get("thread") or {})
             native_id = str(native.get("id") or "")
-            if not native_id:
+            if standalone and native_id != key:
+                raise RuntimeError("Codex returned an unexpected copy id")
+            if not native_id or native_id == str(thread["thread_id"]):
                 raise RuntimeError("Codex app-server returned no native thread id")
             client.send(
                 "thread/name/set",
@@ -768,7 +820,7 @@ def restore_native_thread(
             },
             "restored": {
                 "thread_id": native_id,
-                "forked_from_thread_id": str(native.get("forkedFromId") or thread["thread_id"]),
+                "forked_from_thread_id": None if standalone else str(native.get("forkedFromId") or thread["thread_id"]),
                 "title": str(verified.get("name") or restored_title),
                 "cwd": str(verified.get("cwd") or native.get("cwd") or target_cwd),
                 "rollout_path": native_path,

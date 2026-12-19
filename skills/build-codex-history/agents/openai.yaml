@@ -1,6 +1,6 @@
 interface:
   display_name: "Build Codex History"
-  short_description: "Build, update, audit, and migrate Codex history"
-  default_prompt: "Use $build-codex-history to initialize or safely update my local history knowledge base."
+  short_description: "Plan and seal local Codex sessions on request"
+  default_prompt: "Use $build-codex-history to estimate an offline archive of my local Codex sessions."
 policy:
   allow_implicit_invocation: false

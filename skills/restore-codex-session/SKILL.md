@@ -1,12 +1,15 @@
 ---
 name: restore-codex-session
-description: Explicitly restore one selected historical session as a new native fork.
+description: Explicitly restore one selected historical session as a new native conversation.
 ---
 
 # Restore Codex Session
 
 Only act on explicit invocation. Resolve ../../scripts/codex_history.py from here.
 For a sealed archive, use `archive list` to identify the exact numeric version.
+Keep the selected `archive --index PATH` on all calls. Codex 0.179+ gets a
+standalone rollout with a fresh ID because paginated forks may depend on a
+missing parent. Earlier clients use a fork. Never change existing rollouts.
 Run `archive restore NUMBER --cwd PATH` first and report the plan. Only after
 explicit confirmation repeat it with --apply. Never replace an existing thread.
 If the archive is unavailable, stop. The rest applies only to legacy profiles.
@@ -45,7 +48,7 @@ Use `--image-mode none` for a text-only native thread. Use `--image-mode all` on
 
 ## Safety Boundaries
 
-- Never append restored events to an already-running thread and never rewrite an existing rollout. A restore always creates a new native fork with a new Codex thread ID.
+- Never append restored events to an already-running thread or rewrite an existing rollout. A restore always uses a new Codex thread ID.
 - Never edit the source knowledge base, canonical snapshots, or source transcripts.
 - Do not skip dry-run for a transcript above 128 MiB, a fallback working directory, missing artifacts, or an unexpected target Codex home.
 - A bundle exported with `--artifacts none` can restore text and tool history but cannot re-inline image payloads.

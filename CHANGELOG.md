@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.0
+
+- Seal local JSONL or Zstandard rollouts with explicit source filters, estimates, resumable checkpoints and separate verified SQLite indexes. Keep reading earlier archives.
+- Add lossless, balanced and aggressive modes, content-addressed previews, opt-in local documents and trusted Git mirror differences.
+- Search message and tool evidence, inspect families and recover standalone conversations on Codex 0.179+. No background updates.
+- Add opt-in, budgeted AI editions with source citations. Existing archives and original rollouts remain untouched.
+
 ## 0.11.0
 
 - Present Codex History Archive as an explicit-only plugin. Keep the installation ID and classic profile commands.
