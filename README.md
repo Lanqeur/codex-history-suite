@@ -42,7 +42,7 @@ codex-history archive --index ../my-seal.sqlite3 list
 codex-history archive --index ../my-seal.sqlite3 search "Codex" --deep
 ```
 
-The `archive sources` report shows discovered, ready, missing, inaccessible and excluded locations, per-source execution counts, and `coverage_complete`. Add `--require-complete` to `plan` or `create` to reject incomplete coverage instead of sealing a partial set. Choose new destinations. Add `--resume` to the same create command after interruption. Creation leaves your default index unchanged. Pass `--index` on every query or set `CODEX_HISTORY_ARCHIVE_INDEX`. Only the archive directory needs to travel; rebuild the index after moving.
+The `archive sources` report shows discovered, ready, missing, inaccessible and excluded locations, per-source execution counts, and `coverage_complete`. Add `--require-complete` to `plan` or `create` to reject incomplete coverage instead of sealing a partial set. Choose new destinations. Add `--resume` to the same create command after interruption. Creation leaves your default index unchanged. Select a single index with `--index` or `CODEX_HISTORY_ARCHIVE_INDEX`, or register multiple archives as described below. Only the archive directory needs to travel; rebuild the index after moving.
 
 The default `balanced` and `aggressive` modes replace convertible inline images with deduplicated previews. **Original pixels are not recoverable** by default. Choose `lossless` for byte-exact JSONL. Review issues in `archive.json` and `records.json`; do not automatically delete sources. Offline output indexes messages and tool evidence without AI conclusions or local file capture. See [format and operations](docs/archive-format.md) for file allowlists, Git differences and capped model enrichment.
 
@@ -56,7 +56,34 @@ codex-history archive verify
 
 Substitute your own path. On Windows you can use `py -3` for Python. To run from the checkout instead, install `zstandard` and replace `codex-history` with `python scripts/codex_history.py`.
 
-Indexing checks the required inputs and creates a disposable SQLite file **outside** the archive. Reindex after moving it. For multiple archives, pass a different `--index` to every command, for example `codex-history archive --index ./project.sqlite3 index ./sealed`. Set `CODEX_HISTORY_ARCHIVE_INDEX` to select a default. Verification checks the reader inputs, SQLite integrity and replayed transcripts, not the authenticity of the publisher or the availability of external repositories.
+Indexing checks the required inputs and creates a disposable SQLite file **outside** the archive. Reindex after moving it. For multiple archives, build each with its own `--index`, for example `codex-history archive --index ./project.sqlite3 index ./sealed`. Set `CODEX_HISTORY_ARCHIVE_INDEX` to select a default. Verification checks the reader inputs, SQLite integrity and replayed transcripts, not the authenticity of the publisher or the availability of external repositories.
+
+### Search multiple archives
+
+Optionally put `archives.json` in the history data directory (`CODEX_HISTORY_HOME`).
+Example: `{"home":"/data/home.sqlite3","work":"/data/work.sqlite3"}`. Use absolute
+paths and keep this file private. Explicit `archive search` and `archive list` queries
+then interleave hits across libraries, with one global limit. Inspect `partial` and
+each library's dates. Use `archive --library work trace ID` for follow-ups; IDs are
+local to each library. Explicit `--index` or a default `CODEX_HISTORY_ARCHIVE_INDEX`
+selects just one database. Build each index with an explicit `--index` path.
+
+Unset `CODEX_HISTORY_ARCHIVE_INDEX` to search all libraries by default.
+Choose either `--library` or `--index` to override the environment. In the
+single-library examples below, add `--library NAME` after `archive` for
+ID lookups, exports and restores. Use the hit's library: IDs can repeat.
+
+```sh
+codex-history archive stats
+codex-history archive search "release" --limit 6
+codex-history archive --library work trace RECORD_ID --profile PROFILE
+codex-history archive --library work lines 4 20:26
+```
+
+Libraries take turns in registration order. There is no cross-library deduplication
+or global recency ranking. Search ranks tiers before record end dates within each
+library. AI summaries may span an entire session or family. Rank does not establish
+that a newer decision replaced an older one. Check original messages and timestamps.
 
 ## Optional Codex plugin
 
@@ -84,7 +111,7 @@ codex-history archive lines 4 20:26
 
 Replace IDs, session numbers and line ranges with values from your results. `list` and `search` accept `--device`, `--environment`, `--distro`, `--execution-environment`, `--project`, `--since` and `--until` to narrow provenance and time. Search requires every term in the body. It starts with higher-level records. Add `--deep` for detail or use `--tier`, `--profile` and `--scope`. Date filters require the record to fall entirely inside the requested interval. A date without a time is interpreted in UTC.
 
-Check `latest_indexed_activity` per profile. It is the last represented activity, not a guarantee of full coverage. Only `knowledge_profiles` have searchable summaries. Use `list` and `conversation` for transcript-only versions. A missing match never proves something did not happen.
+Check `latest_indexed_activity` per library and profile. It is the last represented activity, not a guarantee of full coverage. In a federation, use `archive --library NAME stats` to see which profiles have searchable records in `knowledge_profiles`. Use `list` and `conversation` for transcript-only versions. A missing match never proves something did not happen.
 
 ## Review, export or restore
 

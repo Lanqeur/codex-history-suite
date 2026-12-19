@@ -42,7 +42,7 @@ codex-history archive --index ../my-seal.sqlite3 list
 codex-history archive --index ../my-seal.sqlite3 search "Codex" --deep
 ```
 
-`archive sources` 报告会列出发现、ready、missing、inaccessible 和 excluded 的位置、各来源的执行环境计数以及 `coverage_complete`。在 `plan` 或 `create` 加 `--require-complete` 会在覆盖不完整时拒绝创建，而不是封存部分来源。输出目录和索引必须是新路径。中断后在同一创建命令后加 `--resume`。新包不接管默认索引，后续每次查询都带上 `--index`，或设置 `CODEX_HISTORY_ARCHIVE_INDEX`。跨设备只需带归档目录，再建索引。
+`archive sources` 报告会列出发现、ready、missing、inaccessible 和 excluded 的位置、各来源的执行环境计数以及 `coverage_complete`。在 `plan` 或 `create` 加 `--require-complete` 会在覆盖不完整时拒绝创建，而不是封存部分来源。输出目录和索引必须是新路径。中断后在同一创建命令后加 `--resume`。新包不接管默认索引，单库查询可指定 `--index` 或设置 `CODEX_HISTORY_ARCHIVE_INDEX`，多库查询见下文。跨设备只需带归档目录，再建索引。
 
 默认 `balanced` 和 `aggressive` 会用去重后的压缩预览替代可转换图片，**不能还原原图**。`lossless` 保留原始 JSONL 字节。请检查 `archive.json` 和 `records.json` 中的异常，不要自动删除来源。默认只索引消息和执行证据，不读取引用路径，不生成 AI 结论。附件白名单、Git 差异和限额模型增强见[格式与操作说明](docs/archive-format.md)。
 
@@ -56,7 +56,27 @@ codex-history archive verify
 
 将示例路径替换为自己的归档目录。Windows 可以用 `py -3` 代替 `python`。如果直接运行源码，安装 `zstandard` 后，把命令中的 `codex-history` 换成 `python scripts/codex_history.py`。
 
-建索引时会检查必需的输入文件，在**归档目录外**创建可重建的 SQLite 文件。移动归档后需要重新索引。多份归档请为每份指定独立的数据库，每次调用都带上 `--index`，例如 `codex-history archive --index ./project.sqlite3 index ./sealed`。也可以通过 `CODEX_HISTORY_ARCHIVE_INDEX` 指定默认索引。校验范围包括读取器需要的文件、SQLite 完整性和会话回放，不包括发布者身份或外部仓库是否仍可访问。
+建索引时会检查必需的输入文件，在**归档目录外**创建可重建的 SQLite 文件。移动归档后需要重新索引。多份归档请为每份指定独立的数据库，建索引时指定 `--index`，例如 `codex-history archive --index ./project.sqlite3 index ./sealed`。也可以通过 `CODEX_HISTORY_ARCHIVE_INDEX` 指定默认索引。校验范围包括读取器需要的文件、SQLite 完整性和会话回放，不包括发布者身份或外部仓库是否仍可访问。
+
+### 联合检索多份归档
+
+可在数据目录（`CODEX_HISTORY_HOME`）下创建私有的 `archives.json`，例如
+`{"home":"/data/home.sqlite3","work":"/data/work.sqlite3"}`，路径必须为绝对路径。
+显式调用 `archive search` 或 `archive list` 时各库轮流返回结果，共用一个数量上限。
+注意查看各库截止时间和 `partial` 缺失提示。编号只在库内有效，追溯时用
+`archive --library work trace ID`。指定 `--index` 或设置默认
+`CODEX_HISTORY_ARCHIVE_INDEX` 则只查单库。建索引仍需逐库指定 `--index`。
+
+未指定单库时，请取消环境变量 `CODEX_HISTORY_ARCHIVE_INDEX`。显式 `--library` 和 `--index` 二选一，优先于环境变量。以下单库示例涉及编号、导出或恢复时，请在 `archive` 后加上命中结果对应的 `--library NAME`。
+
+```sh
+codex-history archive stats
+codex-history archive search "发布" --limit 6
+codex-history archive --library work trace RECORD_ID --profile PROFILE
+codex-history archive --library work lines 4 20:26
+```
+
+联合检索按配置顺序轮流取结果，不跨库去重或按全局时间排序。单库搜索先按层级，再按记录结束时间倒序。模型摘要可能沿用整个会话或家族的时间范围。结果靠前不表示旧决定已被替代；判断演进时请核对原始消息及其时间。
 
 ## 可选的 Codex 插件
 
@@ -84,7 +104,7 @@ codex-history archive lines 4 20:26
 
 将示例中的 ID、会话序号和行号替换为上一步的查询结果。`list` 和 `search` 都支持 `--device`、`--environment`、`--distro`、`--execution-environment`、`--project`、`--since` 和 `--until`，用于按 provenance 和时间收窄结果。所有关键词都要命中正文，默认只查高层记录。加 `--deep` 查明细，也可通过 `--tier`、`--profile`、`--scope` 限定范围。时间筛选要求整条记录都落在指定区间内，只有日期时按 UTC 解释。
 
-请分组看 `latest_indexed_activity`。它表示归档中最后一次已知活动，不代表此前内容完整。只有 `knowledge_profiles` 中的版本有可检索的摘要。仅有原文的版本请通过 `list` 和 `conversation` 查阅。没有搜到，不能推断事情没有发生。
+按库和版本查看 `latest_indexed_activity`。它是归档里最后一次已知活动的时间，不代表此前内容完整。联合检索时，用 `archive --library NAME stats` 查看该库的 `knowledge_profiles`，其中列出有可检索知识记录的版本。仅有原文的版本请通过 `list` 和 `conversation` 查阅。没有搜到，不能推断事情没有发生。
 
 ## 查阅、导出与接续
 

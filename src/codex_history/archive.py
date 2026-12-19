@@ -5,7 +5,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 from contextlib import closing
+from copy import copy
+from itertools import zip_longest
 from pathlib import Path
 
 from . import archive_index as idx
@@ -24,7 +27,9 @@ from .util import utc_now
 
 def parser():
     p = argparse.ArgumentParser(prog="codex-history archive")
-    p.add_argument(
+    selection = p.add_mutually_exclusive_group()
+    selection.add_argument("--library", help="Select one alias from archives.json")
+    selection.add_argument(
         "--index",
         type=Path,
         default=None,
@@ -471,28 +476,30 @@ def command(db, root, a):
     raise ValueError("Unsupported command")
 
 
-def main(argv):
-    a = parser().parse_args(argv)
-    if a.action == "enhance":
-        from .seal_ai import enrich
+def libraries():
+    path = default_data_home() / "archives.json"
+    if not path.exists():
+        return {}
+    config = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(config, dict) or not config:
+        raise ValueError("archives.json must map library names to absolute index paths")
+    result = {}
+    for name, value in config.items():
+        if (
+            not name
+            or name.startswith("-")
+            or not isinstance(value, str)
+            or not Path(value).is_absolute()
+        ):
+            raise ValueError("Invalid library alias or relative path in archives.json")
+        index = Path(value).resolve()
+        if index in result.values():
+            raise ValueError("Duplicate library index in archives.json")
+        result[name] = index
+    return result
 
-        print(json.dumps(enrich(a), ensure_ascii=False, indent=2))
-        return 0
-    if a.action in ("plan", "create"):
-        from .seal import create, plan
 
-        result = plan(a) if a.action == "plan" else create(a)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
-    if not a.index:
-        a.index = Path(
-            os.environ.get(
-                "CODEX_HISTORY_ARCHIVE_INDEX", default_data_home() / "archive.sqlite3"
-            )
-        )
-    a.index = a.index.expanduser().resolve()
-    if a.action == "index":
-        idx.build(a.root.expanduser().resolve(), a.index)
+def read_index(a):
     if not a.index.is_file():
         raise FileNotFoundError(
             "No sealed index. Explicitly run archive index PATH first."
@@ -505,7 +512,7 @@ def main(argv):
         coverage = dict(
             db.execute("SELECT profile,max(last_at) FROM sessions GROUP BY profile")
         )
-        payload = {
+        return {
             "mode": "sealed_archive",
             "current_time": utc_now(),
             "latest_indexed_activity": coverage,
@@ -515,5 +522,89 @@ def main(argv):
             "absence_inference_allowed": False,
             "result": command(db, root, a),
         }
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def federated(a, indexes):
+    ranked = a.action in {"search", "list", "documents", "files"}
+    if (not ranked and a.action not in {"stats", "sources", "families", "verify"}) or (
+        a.action == "files" and a.session is not None
+    ):
+        raise ValueError(
+            "Select the source with archive --library NAME or --index PATH"
+        )
+    if ranked and not 1 <= a.limit <= 500:
+        raise ValueError("--limit must be in 1..500")
+    status, results, streams = {}, {}, []
+    for name, path in indexes.items():
+        query = copy(a)
+        query.index = path
+        try:
+            payload = read_index(query)
+        except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
+            if a.action == "verify":
+                raise ValueError(f"{name}: {exc}") from exc
+            status[name] = {"error": str(exc)}
+            continue
+        rows = payload.pop("result")
+        status[name] = {"latest_indexed_activity": payload["latest_indexed_activity"]}
+        if ranked:
+            status[name]["candidates"] = len(rows)
+            streams.append([dict(row, library=name) for row in rows])
+        else:
+            results[name] = rows
+    if not any("error" not in item for item in status.values()):
+        raise ValueError("No library queried successfully: " + json.dumps(status))
+    if ranked:
+        # Preserve each index's ranking without comparing scores across corpora.
+        results = [
+            row for group in zip_longest(*streams) for row in group if row is not None
+        ][: a.limit]
+    return dict(
+        mode="sealed_federation",
+        current_time=utc_now(),
+        libraries=status,
+        partial=any("error" in item for item in status.values()),
+        absence_inference_allowed=False,
+        result=results,
+    )
+
+
+def main(argv):
+    a = parser().parse_args(argv)
+    if a.library is not None and a.action in {"plan", "create", "enhance", "index"}:
+        raise ValueError("--library selects an existing archive, not a build target")
+    if a.action == "enhance":
+        from .seal_ai import enrich
+
+        print(json.dumps(enrich(a), ensure_ascii=False, indent=2))
+        return 0
+    if a.action in ("plan", "create"):
+        from .seal import create, plan
+
+        result = plan(a) if a.action == "plan" else create(a)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    if a.library is not None:
+        indexes = libraries()
+        if a.library not in indexes:
+            raise ValueError(f"Unknown archive library: {a.library}")
+        a.index = indexes[a.library]
+    elif not a.index and not os.environ.get("CODEX_HISTORY_ARCHIVE_INDEX"):
+        indexes = libraries()
+        if indexes:
+            print(json.dumps(federated(a, indexes), ensure_ascii=False, indent=2))
+            return 0
+    if not a.index:
+        a.index = Path(
+            os.environ.get(
+                "CODEX_HISTORY_ARCHIVE_INDEX", default_data_home() / "archive.sqlite3"
+            )
+        )
+    a.index = a.index.expanduser().resolve()
+    if a.action == "index":
+        idx.build(a.root.expanduser().resolve(), a.index)
+    payload = read_index(a)
+    if a.library:
+        payload["library"] = a.library
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0

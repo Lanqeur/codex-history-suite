@@ -92,6 +92,44 @@ def sealed(tmp_path):
     return p
 
 
+def test_federated_archives(sealed, tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("CODEX_HISTORY_HOME", str(tmp_path))
+    monkeypatch.delenv("CODEX_HISTORY_ARCHIVE_INDEX", raising=False)
+    paths = {name: str(tmp_path / name) for name in ("one", "two", "offline")}
+    for name in ("one", "two"):
+        index.build(sealed, Path(paths[name]))
+    (tmp_path / "archives.json").write_text(json.dumps(paths), encoding="utf-8")
+
+    def run(*args):
+        assert main(list(args)) == 0
+        return json.loads(capsys.readouterr().out)
+
+    hits = run("search", "ABCD")
+    assert [r["library"] for r in hits["result"]] == ["one", "two"]
+    assert hits["partial"] and "error" in hits["libraries"]["offline"]
+    assert not hits["absence_inference_allowed"]
+    assert [r["library"] for r in run("list", "--limit", "3")["result"]] == [
+        "one",
+        "two",
+        "one",
+    ]
+    assert run("--library", "one", "trace", "K")["result"]["evidence"]
+    assert run("--index", paths["two"], "stats")["mode"] == "sealed_archive"
+    for args in (
+        ["trace", "K"],
+        ["restore", "1"],
+        ["files", "--session", "1"],
+        ["index", str(sealed)],
+        ["--library", "missing", "stats"],
+    ):
+        with pytest.raises(ValueError):
+            main(args)
+    with pytest.raises(ValueError, match="offline"):
+        main(["verify"])
+    monkeypatch.setenv("CODEX_HISTORY_ARCHIVE_INDEX", paths["two"])
+    assert run("stats")["mode"] == "sealed_archive"
+
+
 def test_archive(sealed, tmp_path, capsys):
     target = tmp_path / "lookup.db"
 
